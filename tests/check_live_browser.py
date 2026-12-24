@@ -242,7 +242,12 @@ def main() -> int:
                 pg.wait_for_timeout(400)
                 pg.fill("#req-figma-url", site_base + "/")
                 pg.click("#btn-figma-live")
-                pg.wait_for_timeout(2600)
+                # 等首帧真的出来（开会话 → 代填登录 → 落页 → 首帧，冷启动实测 2.0~2.9s，
+                # 固定等 2.6s 卡在边界上会偶发假红）。等不到不抛错：下面几条断言会给出可读结论。
+                try:
+                    pg.wait_for_selector(".live-frame", timeout=15000)
+                except Exception:
+                    pass
                 opened = pg.eval_on_selector(
                     "#live-browser-panel", "el => el.offsetParent !== null")
                 check("UI：内嵌看稿面板打开", bool(opened))
@@ -278,7 +283,10 @@ def main() -> int:
                 pg.wait_for_timeout(300)
                 pg.fill("#req-figma-url", site_base + "/")
                 pg.click("#btn-figma-live")
-                pg.wait_for_timeout(2600)
+                try:
+                    pg.wait_for_selector(".live-frame", timeout=15000)
+                except Exception:
+                    pass
                 errtext = pg.evaluate(
                     "() => { const e = document.querySelector('.live-err'); return e ? e.textContent : '' }")
                 has_frame = pg.evaluate("() => !!document.querySelector('.live-frame')")

@@ -93,60 +93,55 @@ def run():
         check("需求 Figma 提示分行", brs.get("req-figma-hint", 0) >= 1, str(brs))
         check("问答说明条分行", brs.get("chat", 0) >= 2, str(brs))
 
-        # ---- 3. 需求开发：输入在常驻参数轨里，主区只剩过程区 ----
+        # ---- 3. Figma 转代码：参数在右侧抽屉里（2026-12-24 v13/v14 原型落地），主区只剩过程区 ----
+        # 参数形态又改了一次：从「常驻参数轨（布局第二列）」改成**右侧抽屉**（默认收起，
+        # 带遮罩；打开不让主区让位，收起后画布整行）。锁三条意图：
+        #   「主区只剩过程区」→ 主区里输入一格都不在里头；
+        #   「抽屉装得下全部输入」→ 抽屉里的参数轨字段数 >= 5，默认收起；
+        #   「打开抽屉不挤主区」  → 点「生成参数」滑出，参数轨在屏内且宽度够用。
         pg.evaluate("() => switchTab('reqdev')")
         pg.wait_for_timeout(300)
-        # 参数形态改版（2026-10-13）：抽屉（fixed 浮层 + 主列让位）换成**布局第二列**。
-        # 原来锁的三条意图逐条平移，不降标准：
-        #   「主区只剩摘要条与过程区」→ 主区只剩过程区，输入一格都不在里头；
-        #   「抽屉装得下全部输入」    → 轨里字段数 >= 5；
-        #   「开着让位不遮挡过程区」  → 更强：轨不是浮层（position 不是 fixed），
-        #                              主列也不再靠 padding-right 腾地方，列数是稳定的。
         split = pg.evaluate("""() => {
           const panel = document.getElementById('req-panel');
           const rail = document.getElementById('param-rail-reqdev');
+          const drawer = document.getElementById('reqdev-params-drawer');
           const pane = document.getElementById('pane-reqdev');
+          const box = rail.getBoundingClientRect();
           return {mainFields: panel.querySelectorAll('.pf, .field').length,
                   railFields: rail.querySelectorAll('.pf').length,
-                  railPos: getComputedStyle(rail).position,
-                  railW: Math.round(rail.getBoundingClientRect().width),
+                  drawerOpen: drawer ? drawer.classList.contains('on') : null,
+                  railOnScreen: box.right > 0 && box.left < innerWidth,
                   panelW: Math.round(panel.getBoundingClientRect().width),
+                  paneW: Math.round(pane.getBoundingClientRect().width),
                   tree: !!document.getElementById('figma-tree'),
-                  drawerGone: !document.getElementById('mod-drawer-reqdev'),
                   padR: parseFloat(getComputedStyle(document.querySelector('.col-main')).paddingRight)};
         }""")
-        check("需求开发：主区只剩过程区，输入一格都不在里头",
+        check("Figma 转代码：主区只剩过程区，输入一格都不在里头",
               split["mainFields"] == 0 and split["tree"], str(split))
-        check("需求开发：参数轨装下全部输入（>=5 格）", split["railFields"] >= 5, str(split))
-        check("参数轨是布局的一列而不是浮层",
-              split["railPos"] != "fixed" and split["railW"] >= 280, str(split))
-        check("主列不再靠 padding-right 让位（列数稳定）",
-              split["padR"] < 400 and split["drawerGone"], str(split))
-        check("主区与轨并排后仍各有宽度（没被挤成 0）",
-              split["panelW"] >= 480, str(split))
-        # 空洞回归锁。判据必须是「面板底边与轨底边的差」，不能只看 align-items：
-        # 上一版这里写的是 `align 为 start 就算过`，而 start 恰恰是把空洞从面板
-        # 里面挪到了面板**外面** —— 1440 实拍 reqdev 空 425px、apidebug 空 673px，
-        # 用例却一路绿灯。现在量真实差值，并把 apidebug / team 一起锁上。
-        hole = pg.evaluate("""() => {
-          const panel = document.getElementById('req-panel');
+        check("Figma 转代码：参数在抽屉里且默认收起（>=5 格）",
+              split["railFields"] >= 5 and split["drawerOpen"] is False
+              and not split["railOnScreen"], str(split))
+        check("Figma 转代码：抽屉是浮层，主区面板占满整行",
+              split["panelW"] >= split["paneW"] - 60 and split["padR"] < 400, str(split))
+        pg.click("#btn-reqdev-params")
+        pg.wait_for_timeout(450)
+        opened = pg.evaluate("""() => {
           const rail = document.getElementById('param-rail-reqdev');
-          return {gap: Math.round(Math.abs(rail.getBoundingClientRect().bottom
-                                          - panel.getBoundingClientRect().bottom)),
-                  panelH: Math.round(panel.getBoundingClientRect().height),
-                  railH: Math.round(rail.getBoundingClientRect().height)};
+          const b = rail.getBoundingClientRect();
+          const stage = document.querySelector('.fg-design-pane');
+          return {on: document.getElementById('reqdev-params-drawer').classList.contains('on'),
+                  w: Math.round(b.width),
+                  inView: b.left >= 0 && b.right <= innerWidth,
+                  stageW: stage ? Math.round(stage.getBoundingClientRect().width) : 0};
         }""")
-        check("需求开发：主区面板填满轨撑起的行（空洞 ≤ 40px）",
-              hole["gap"] <= 40, str(hole))
-        # 面板填进行之后，内部不能留空：舞台区（终端块）必须跟着长。
-        stage = pg.evaluate("""() => {
-          const p = document.getElementById('req-panel');
-          const t = document.getElementById('figma-tree');
-          return {panelH: Math.round(p.getBoundingClientRect().height),
-                  treeH: Math.round(t.getBoundingClientRect().height)};
-        }""")
-        check("需求开发：舞台区吃掉多出来的高度（终端块 ≥ 面板高 60%）",
-              stage["treeH"] >= stage["panelH"] * 0.6, str(stage))
+        check("点「生成参数」抽屉滑出，参数轨在屏内",
+              opened["on"] and opened["w"] >= 300 and opened["inView"], str(opened))
+        # 画布列（.fg-design-pane）占 twin 的大头：1.8fr : 54px : 1fr（原来 1fr : 86px : 1.12fr）
+        check("设计稿列比代码列宽（画布放大）", opened["stageW"] >= 620, str(opened))
+        pg.keyboard.press("Escape")
+        pg.wait_for_timeout(300)
+        check("Esc 收起抽屉",
+              pg.evaluate("() => !document.getElementById('reqdev-params-drawer').classList.contains('on')"))
         pg.screenshot(path=str(OUT / "reqdev-layout.png"))
 
         # ---- 3b. 接口联调同一套空洞锁 + 回显区真的有内容 ----

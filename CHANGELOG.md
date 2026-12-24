@@ -716,3 +716,10 @@
 - 做法：① 本地把 `ai.vision_model` 改为当前网关可用且支持图片的 `deepseek-flash`（实测带图调用通过）；② 自动取稿增加逐级降级：视觉模型失败 → 主模型带图接手 → 仅按图层列表选点，不再因为单个视觉配置问题打断整条链路；③ 补回归用例「视觉模型失败时主模型带图接手」。
 - 文件：scripts/figma_inspector.py、web/routers/tasks.py、tests/test_figma_workflow.py
 - 影响：重启后端生效；工单截图识图等共用视觉模型的链路也一并恢复（原先因模型名错误静默跳过）。
+
+## 2026-12-24 18:10 · 改进 · Figma 转代码运行态：参数收进抽屉、画布放大，属性原文与翻译台账改成弹窗
+
+- 内容：①「生成参数」7 项不再常驻占据页签顶部——收进右侧抽屉（默认收起，点工具栏「生成参数」滑出，带遮罩与「已改 N」计数）；顶部只剩一行工具栏：模块名 + 三个页签 + 生成参数 / 翻译台账 / 动作按钮。② 设计稿列加宽到 1.8fr、AI 翻译轴压到 54px，画布可视区从约 440×276 放大到约 690×430；设计稿头部新增「聚焦画布」，一键收起阶段轨与代码栏（画布放大到约 1020×640，Esc 或再点一次退出）。③ 内嵌看稿下方的「属性」证据条与底部的「设计令牌 → 代码变量 / 文件队列」两张卡片改成两个居中弹窗：设计稿头部「属性 N 行」开属性原文（等宽未加工），工具栏「翻译台账 x/y」开令牌映射与文件队列；点遮罩 / × / Esc 关闭，打开其中一个时另一个自动收起。
+- 做法：① 参数沿用 `ParamLayout inline` 形态，抽屉里放的还是原封不动的 `ParamRail`（id 仍为 `#param-rail-reqdev`），字段、联动、高级折叠与既有用例选择器全部不变，只是从布局列搬进浮层（打开不让主区让位、不挤画布）。② 证据与令牌的派生数据（`inspections` / `extractTokens` / `mapTokens`）一行未改，只换展示位置：`PulseFigmaStudio` 新增 `modal`、`focusOn` 两个纯 UI 状态，`openModal` 通过 `modal-open` 事件通知外壳先收参数抽屉，两处 Esc 各管各的层。③ 弹窗是 `position:fixed` 居中且挂 `.panel` 内，把 `#pane-reqdev > .panel` 入场动画的 fill-mode 改成 `backwards`——原来的 `both` 会在动画结束后留一个 transform，让 `.panel` 变成 fixed 的包含块（实测遮罩只盖面板、弹窗不居中）。④ 新增 `.fg-toolbar`，并把 `--fg-*` 变量同时挂到 `.fg-toolbar / .fg-modal / .fg-drawer`（它们是 `.fg-studio` 的兄弟，不挂会取不到，按钮没底色）。⑤ 用例改锁新契约：`check_layout_ui` 的 reqdev 段换成「参数默认收起在抽屉、点开在屏内、画布列 ≥620」，`check_vue_tasks_ui` 数控件前先点开抽屉；顺手把 `check_live_browser` 里「等首帧」的固定 2.6s 换成 `wait_for_selector('.live-frame')`（冷启动实测 2.0~2.9s，卡边界会偶发假红）。
+- 文件：frontend/src/components/PulseFigmaStudio.vue、frontend/src/views/ReqdevPane.vue、frontend/src/styles/pulse.css、tests/check_layout_ui.py、tests/check_vue_tasks_ui.py、tests/check_live_browser.py
+- 影响：纯前端改动（已 `npm run build`），刷新页面即生效，后端无改动。功能面全部保留：拉取设计稿 / 设计稿结构 / 运行日志 / 内嵌看稿 / 停止运行 / 审阅产出物 / 页面预览；明暗与各风格皮肤仍走现有令牌。回归：`npm test`（33）、`check_vue_tasks_ui`（65/0）、`check_layout_ui` 中 reqdev 5 条全过、`check_live_browser`（16 两连绿）；用浏览器拦截事件流模拟完整「自动取稿 → 流式写码 → 弹窗 / 聚焦 / 预览」零报错。

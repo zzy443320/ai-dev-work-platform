@@ -1,5 +1,5 @@
 <script setup>
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api } from '../api/client.js'
 import { previewFigmaFiles } from '../utils/figmaStream.js'
 import { extractTokens, highlightLine, languageOf, mapTokens } from '../utils/figmaRun.js'
@@ -13,7 +13,7 @@ const props = defineProps({
   openBrowser: { type: Function, required: true },
   runCodeTask: { type: Function, required: true },
 })
-const emit = defineEmits(['open-artifact'])
+const emit = defineEmits(['open-artifact', 'modal-open'])
 const views = [
   { value: 'workflow', label: '转代码工作台' },
   { value: 'design', label: '设计稿结构' },
@@ -41,6 +41,9 @@ const runId = ref(0)
 const runFramework = ref('')
 const rightView = ref('code')
 const elapsed = ref(0)
+// 2026-12-24（v14 原型）：属性证据条与底部两块卡片收成弹窗；聚焦画布一键放大
+const focusOn = ref(false)
+const modal = ref('')
 // 运行阶段的事实标记：事件流里没有「阶段完成」事件，这些由前端在收到对应
 // 事件时点亮，空闲时留着，这样停下后阶段轨仍能说清走到哪一步。
 const ranAuto = ref(false)
@@ -94,6 +97,8 @@ const shapes = computed(() => {
 // ---- 运行现场（双生翻译）的派生数据：全部来自真实事件与产出物，不补假值 ----
 
 const inspectedCount = computed(() => inspections.value.length)
+const evidenceLines = computed(() => inspections.value
+  .reduce((sum, item) => sum + (item.panel || []).length, 0))
 const tokens = computed(() => extractTokens(inspections.value))
 const mappedTokens = computed(() => mapTokens(tokens.value, files.value))
 const mappedCount = computed(() => mappedTokens.value.filter((token) => token.mapped).length)
@@ -344,6 +349,20 @@ function stop() {
   log(status.value)
 }
 
+// 弹窗（属性原文 / 翻译台账）：柱在组件内部，打开弹窗时告知外壳把参数抽屉收起来
+function openModal(which) {
+  modal.value = which
+  emit('modal-open')
+}
+function closeModals() { modal.value = '' }
+
+// Esc：先关弹窗，再退聚焦（抽屉的 Esc 由 ReqdevPane 自己管）
+function onKeydown(event) {
+  if (event.key !== 'Escape') return
+  if (modal.value) { modal.value = ''; return }
+  if (focusOn.value) focusOn.value = false
+}
+
 function chipState(file, index) {
   const list = files.value
   if (generating.value && index === list.length - 1) return 'now'
@@ -371,12 +390,32 @@ watch(() => props.source, () => {
   design.value = null
   selected.value = 0
 })
-onBeforeUnmount(() => { workflow?.abort(); cancelAnimationFrame(frame); stopTimer() })
-defineExpose({ inspect, generate, stop, showBrowser: () => { view.value = 'workflow' } })
+watch(view, () => { closeModals() })
+onBeforeUnmount(() => {
+  workflow?.abort()
+  cancelAnimationFrame(frame)
+  stopTimer()
+  window.removeEventListener('keydown', onKeydown)
+})
+onMounted(() => window.addEventListener('keydown', onKeydown))
+defineExpose({ inspect, generate, stop, closeModals, showBrowser: () => { view.value = 'workflow' } })
 </script>
 
 <template>
-  <WorkspaceViews v-model="view" label="Figma 工作台视图" :options="views" />
+  <!-- 工具栏：模块名 + 三个页签 + 动作（生成参数 / 翻译台账由外壳与组件各自提供） -->
+  <div class="fg-toolbar">
+    <span class="fg-tb-title"><i class="fg-tb-dot" aria-hidden="true"></i>Figma 转代码</span>
+    <WorkspaceViews v-model="view" label="Figma 工作台视图" :options="views" />
+    <div class="fg-tb-actions">
+      <slot name="toolbar" />
+      <button type="button" class="fg-tb-btn" id="btn-fg-ledger" aria-haspopup="dialog"
+              :aria-expanded="modal === 'ledger'" title="设计令牌 → 代码变量 · 文件队列" @click="openModal('ledger')">
+        <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 5h16M4 12h16M4 19h10" /><path d="M18 17l2 2 3-3" /></svg>
+        翻译台账 <i class="fg-tb-badge">{{ mappedCount }}/{{ tokens.length }}</i>
+      </button>
+      <slot name="actions" />
+    </div>
+  </div>
   <div v-show="view === 'design'" class="workspace-panel-stack">
     <p v-if="loading" class="pulse-agent-message" role="status">正在读取设计稿…</p>
     <div v-if="layers.length" class="pulse-agent-viewer">
@@ -411,7 +450,7 @@ defineExpose({ inspect, generate, stop, showBrowser: () => { view.value = 'workf
     <details :open="!layers.length"><summary>设计稿结构与原文</summary><slot name="source" /></details>
   </div>
 
-  <div v-show="view === 'workflow'" class="fg-studio" :class="{ running: generating }">
+  <div v-show="view === 'workflow'" class="fg-studio" :class="{ running: generating, focus: focusOn }">
     <header class="fg-headline">
       <div class="fg-hl-l">
         <div class="fg-overline">Design → Code · 翻译现场</div>
@@ -446,14 +485,20 @@ defineExpose({ inspect, generate, stop, showBrowser: () => { view.value = 'workf
           <b class="fg-file-name" :title="designTitle">{{ designTitle }}</b>
           <span class="fg-meta">{{ designMeta }}</span>
           <span class="fg-zoom">1440 × 900</span>
+          <button v-if="evidence" type="button" class="fg-head-btn" id="btn-fg-evidence" aria-haspopup="dialog"
+                  :aria-expanded="modal === 'evidence'" title="查看 AI 从画布读到的节点属性原文" @click="openModal('evidence')">
+            <svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h11M4 18h7" /></svg>
+            <span>属性 {{ evidenceLines }} 行</span>
+          </button>
+          <button type="button" class="fg-head-btn" id="btn-fg-focus" :aria-pressed="focusOn"
+                  :title="focusOn ? '退出聚焦（Esc）' : '把画布放到最大，收起代码栏（Esc 退出）'" @click="focusOn = !focusOn">
+            <svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M8 3H3v5M16 3h5v5M8 21H3v-5M16 21h5v-5" /></svg>
+            <span>{{ focusOn ? '退出聚焦' : '聚焦画布' }}</span>
+          </button>
         </div>
         <div class="fg-design-body">
           <slot name="browser" :pointer="pointer" :agent-driving="phase === 'inspection'" />
         </div>
-        <details v-if="evidence" class="figma-evidence fg-evidence" open>
-          <summary><span class="fg-tag ghost">属性</span> {{ evidence.label }} <small>{{ (evidence.panel || []).length }} 行</small></summary>
-          <pre>{{ (evidence.panel || []).join('\n') }}</pre>
-        </details>
       </section>
 
       <div class="fg-spine" aria-hidden="true">
@@ -469,7 +514,7 @@ defineExpose({ inspect, generate, stop, showBrowser: () => { view.value = 'workf
           <span class="fg-zoom">{{ elapsedText }}</span>
           <div class="fg-viewswitch" role="group" aria-label="右栏视图">
             <button type="button" :aria-pressed="rightView === 'code'" @click="rightView = 'code'">代码</button>
-            <button type="button" :aria-pressed="rightView === 'preview'" @click="rightView = 'preview'">页面预览</button>
+            <button type="button" :aria-pressed="rightView === 'preview'" @click="rightView = 'preview'">预览</button>
           </div>
         </div>
         <div v-show="rightView === 'code'" class="fg-code-wrap">
@@ -505,35 +550,6 @@ defineExpose({ inspect, generate, stop, showBrowser: () => { view.value = 'workf
         </div>
       </section>
     </div>
-
-    <div class="fg-bottom">
-      <section class="fg-card" aria-label="设计令牌翻译">
-        <h3>设计令牌 → 代码变量 <small>{{ mappedCount }} / {{ tokens.length }} 已映射</small></h3>
-        <div v-if="mappedTokens.length" class="fg-toks">
-          <div v-for="token in mappedTokens" :key="token.key" class="fg-tok">
-            <span v-if="token.swatch" class="fg-sw" :style="{ background: token.swatch }" aria-hidden="true"></span>
-            <span v-else class="fg-sw num" aria-hidden="true"></span>
-            <b>{{ token.label }}</b>
-            <span class="fg-ar" aria-hidden="true">→</span>
-            <code v-if="token.mapped" :title="`${token.mapped.path}:${token.mapped.line}`">{{ token.mapped.code }}</code>
-            <code v-else class="missing">未在生成代码里出现</code>
-            <em v-if="token.mapped" aria-label="已映射">✓</em><em v-else class="miss" aria-label="未映射">·</em>
-          </div>
-        </div>
-        <p v-else class="fg-empty">读取画布属性后，这里会列出 AI 读到的设计令牌与对应代码。</p>
-      </section>
-      <section class="fg-card" aria-label="文件队列">
-        <h3>文件队列 <small>{{ doneFileCount }} / {{ files.length }} · {{ totalLines }} 行</small></h3>
-        <div class="fg-prog" aria-hidden="true"><i :style="{ width: queuePercent + '%' }"></i></div>
-        <div v-if="files.length" class="fg-filerow">
-          <button v-for="(file, index) in files" :key="file.path" type="button" class="fg-fp"
-                  :class="chipState(file, index)" @click="filePath = file.path; rightView = 'code'">
-            {{ file.path }}
-          </button>
-        </div>
-        <p v-else class="fg-empty">生成代码后，这里会列出要写出的文件队列。</p>
-      </section>
-    </div>
   </div>
 
   <div v-show="view === 'log'" class="workspace-card">
@@ -541,5 +557,80 @@ defineExpose({ inspect, generate, stop, showBrowser: () => { view.value = 'workf
       <li v-for="(event, index) in history" :key="index"><code>{{ event.time }}</code> · {{ event.message }}</li>
     </ol>
     <p v-else class="empty">读取节点或生成代码后显示运行记录。</p>
+  </div>
+
+  <!-- ===== 弹窗：读到的节点属性（原设计稿下的证据条） ===== -->
+  <!-- 挂在 .panel 里是安全的：pulse.css 里 #pane-reqdev > .panel 的动画改成 backwards，
+       动画结束不再留 transform（否则 .panel 会成为 fixed 的包含块，弹窗不居中、
+       遮罩只盖住面板）。 -->
+  <div class="fg-modal-mask" :class="{ on: !!modal }" @click="modal = ''"></div>
+  <div class="fg-modal evidence" id="fg-modal-evidence" :class="{ on: modal === 'evidence' }"
+       role="dialog" aria-modal="true" aria-labelledby="fg-ev-title">
+    <div class="fg-modal-head">
+      <span class="fg-tag ghost">属性</span>
+      <h2 id="fg-ev-title">读到的节点属性</h2>
+      <span class="fg-modal-meta">{{ inspections.length }} 个节点 · {{ evidenceLines }} 行</span>
+      <button type="button" class="fg-modal-close" aria-label="关闭" @click="modal = ''">×</button>
+    </div>
+    <div class="fg-modal-body">
+      <p class="fg-modal-lead">AI 在内嵌看稿里点选图层后，从 Figma 右栏读到的属性原文（等宽，未加工）。右侧代码里的字号 / 颜色 / 间距，就是从这里翻译出来的。</p>
+      <div v-if="inspections.length" class="fg-ev-list">
+        <section v-for="(item, index) in inspections" :key="index" class="fg-ev-item">
+          <h4>{{ item.label }} <small>{{ (item.panel || []).length }} 行</small></h4>
+          <pre class="fg-ev-pre">{{ (item.panel || []).join('\n') }}</pre>
+        </section>
+      </div>
+      <p v-else class="fg-empty">还没有读到节点属性。</p>
+    </div>
+    <div class="fg-modal-foot"><span>来源：内嵌看稿 · 点选读属性</span></div>
+  </div>
+
+  <!-- ===== 弹窗：翻译台账（原底部两块卡片） ===== -->
+  <div class="fg-modal ledger" id="fg-modal-ledger" :class="{ on: modal === 'ledger' }"
+       role="dialog" aria-modal="true" aria-labelledby="fg-lg-title">
+    <div class="fg-modal-head">
+      <span class="fg-tag v">台账</span>
+      <h2 id="fg-lg-title">翻译台账</h2>
+      <span class="fg-modal-meta">{{ mappedCount }} / {{ tokens.length }} 已映射 · 文件 {{ doneFileCount }} / {{ files.length }} · {{ totalLines }} 行</span>
+      <button type="button" class="fg-modal-close" aria-label="关闭" @click="modal = ''">×</button>
+    </div>
+    <div class="fg-modal-body">
+      <p class="fg-modal-lead">左边是 AI 从 Figma 属性里认出的<b>设计令牌</b>，右边是它在生成代码里第一次出现的位置；找不到就如实标「未出现」，不编已映射。</p>
+      <div v-if="mappedTokens.length" class="fg-ledger-sum">
+        <span class="fg-ls-lab">令牌</span>
+        <span v-for="token in mappedTokens" :key="token.key" class="fg-ls-chip" :class="{ miss: !token.mapped }">
+          <i v-if="token.swatch" :style="{ background: token.swatch }" aria-hidden="true"></i>{{ token.label }} <b>{{ token.mapped ? '✓' : '·' }}</b>
+        </span>
+      </div>
+      <div class="fg-ledger-cards">
+        <section class="fg-card" aria-label="设计令牌翻译">
+          <h3>设计令牌 → 代码变量 <small>{{ mappedCount }} / {{ tokens.length }} 已映射</small></h3>
+          <div v-if="mappedTokens.length" class="fg-toks">
+            <div v-for="token in mappedTokens" :key="token.key" class="fg-tok">
+              <span v-if="token.swatch" class="fg-sw" :style="{ background: token.swatch }" aria-hidden="true"></span>
+              <span v-else class="fg-sw num" aria-hidden="true"></span>
+              <b>{{ token.label }}</b>
+              <span class="fg-ar" aria-hidden="true">→</span>
+              <code v-if="token.mapped" :title="`${token.mapped.path}:${token.mapped.line}`">{{ token.mapped.code }}</code>
+              <code v-else class="missing">未在生成代码里出现</code>
+              <em v-if="token.mapped" aria-label="已映射">✓</em><em v-else class="miss" aria-label="未映射">·</em>
+            </div>
+          </div>
+          <p v-else class="fg-empty">读取画布属性后，这里会列出 AI 读到的设计令牌与对应代码。</p>
+        </section>
+        <section class="fg-card" aria-label="文件队列">
+          <h3>文件队列 <small>{{ doneFileCount }} / {{ files.length }} · {{ totalLines }} 行</small></h3>
+          <div class="fg-prog" aria-hidden="true"><i :style="{ width: queuePercent + '%' }"></i></div>
+          <div v-if="files.length" class="fg-filerow">
+            <button v-for="(file, index) in files" :key="file.path" type="button" class="fg-fp"
+                    :class="chipState(file, index)" @click="filePath = file.path; rightView = 'code'">
+              {{ file.path }}
+            </button>
+          </div>
+          <p v-else class="fg-empty">生成代码后，这里会列出要写出的文件队列。</p>
+        </section>
+      </div>
+    </div>
+    <div class="fg-modal-foot"><span>口径：令牌只认代码里真实出现过的位置</span></div>
   </div>
 </template>

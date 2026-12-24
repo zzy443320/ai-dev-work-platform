@@ -143,7 +143,12 @@ html #app:has(.pulse-app) { display: block; padding: 0; height: auto; min-height
  * 颜色全走令牌（--primary / --primary-2 / --success / --warn / --line …），
  * 明暗与 5 套风格皮肤一起变；不写死任何品牌色。
  * ------------------------------------------------------------------------- */
-.fg-studio {
+/* 变量定义在 .fg-studio 上，但工具栏 / 弹窗 / 抽屉是它的兄弟（不在子柄里）—— 一并列上，
+   否则这些块里的 var(--fg-acc) 等会变 undefined（按钮没底色、徽标没颜色）。 */
+.fg-studio,
+.fg-toolbar,
+.fg-modal,
+.fg-drawer {
   --fg-card: var(--surf);
   --fg-soft: var(--surf2);
   --fg-acc: var(--primary);
@@ -153,12 +158,34 @@ html #app:has(.pulse-app) { display: block; padding: 0; height: auto; min-height
   --fg-acc-soft: var(--primary-soft);
   --fg-acc-ln: var(--ac-ln, var(--primary-soft));
   --hl-k: #c9a8ff; --hl-s: #7ee7a8; --hl-t: #ffb07a; --hl-f: #7fb2ff; --hl-num: #ffce8a; --hl-c: #8a94a8;
+}
+.fg-studio {
   position: relative;
   min-width: 0;
 }
-html[data-theme="light"] .fg-studio {
+html[data-theme="light"] .fg-studio,
+html[data-theme="light"] .fg-toolbar,
+html[data-theme="light"] .fg-modal,
+html[data-theme="light"] .fg-drawer {
   --hl-k: #7a38d8; --hl-s: #0a7d4f; --hl-t: #bf410f; --hl-f: #2f4bff; --hl-num: #a85600; --hl-c: #8a8d98;
 }
+
+/* ---- toolbar（2026-12-24 v13/v14：模块名 + 页签 + 动作收成一行）---- */
+.fg-toolbar { display: flex; align-items: center; gap: 4px 12px; flex-wrap: wrap; row-gap: 6px; margin: 0 0 10px; min-height: 36px; }
+.fg-tb-title { display: inline-flex; align-items: center; gap: 7px; font-size: 13px; font-weight: 800; color: var(--text); white-space: nowrap; flex: none; }
+.fg-tb-dot { width: 7px; height: 7px; border-radius: 2px; background: var(--fg-acc); box-shadow: 0 0 0 3px var(--fg-acc-soft); flex: none; }
+.fg-toolbar .workspace-views { margin-bottom: 0; border-bottom: 0; gap: 0 2px; }
+.fg-toolbar .workspace-views button { padding: 7px 10px; font-size: 12.5px; border-bottom-width: 2px; }
+.fg-tb-actions { margin-left: auto; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.fg-tb-actions .el-button { margin-left: 0; height: 30px; padding: 0 11px; }
+.fg-tb-btn { height: 30px; display: inline-flex; align-items: center; gap: 6px; padding: 0 10px; border: 1px solid var(--line); border-radius: 7px; background: var(--fg-card); color: var(--text-dim); font-size: 12px; white-space: nowrap; cursor: pointer; }
+.fg-tb-btn:hover { border-color: var(--border-strong); color: var(--text); }
+.fg-tb-btn[aria-expanded="true"] { border-color: var(--fg-acc); color: var(--text); background: linear-gradient(180deg, var(--fg-acc-soft), transparent); }
+.fg-tb-btn svg { flex: none; }
+.fg-tb-params { border-color: var(--fg-acc-ln); color: var(--text); background: linear-gradient(180deg, var(--fg-acc-soft), transparent); }
+.fg-tb-params:hover { border-color: var(--fg-acc); }
+.fg-tb-badge { font: 700 9.5px var(--mono); font-style: normal; background: var(--fg-acc-soft); color: var(--fg-acc); border: 1px solid var(--fg-acc-ln); border-radius: 99px; padding: 0 6px; line-height: 15px; }
+.fg-tb-badge.z { color: var(--muted); border-color: var(--line); background: transparent; }
 
 /* ---- headline ---- */
 .fg-headline { display: flex; align-items: flex-end; gap: 24px; padding: 4px 2px 12px; flex-wrap: wrap; }
@@ -194,7 +221,13 @@ html[data-theme="light"] .fg-studio {
 .fg-rail-step.cur small { color: var(--fg-acc); }
 
 /* ---- twin board ---- */
-.fg-twin { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) 86px minmax(0, 1.12fr); height: clamp(430px, 54vh, 560px); min-height: 0; }
+/* 2026-12-24（v13/v14）：设计稿列 1fr → 1.8fr，AI 轴 86 → 54，画布可视区更大 */
+.fg-twin { position: relative; display: grid; grid-template-columns: minmax(0, 1.8fr) 54px minmax(0, 1fr); height: clamp(430px, 56vh, 560px); min-height: 0; }
+.fg-studio.focus .fg-headline,
+.fg-studio.focus .fg-rail { display: none; }
+.fg-studio.focus .fg-twin { grid-template-columns: minmax(0, 1fr); height: clamp(540px, 72vh, 760px); }
+.fg-studio.focus .fg-spine,
+.fg-studio.focus .fg-code-pane { display: none; }
 .fg-pane { background: var(--fg-card); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; min-width: 0; min-height: 0; display: flex; flex-direction: column; box-shadow: 0 28px 60px -46px rgba(0, 0, 0, .55); }
 .fg-pane-head { height: 36px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 12px; border-bottom: 1px solid var(--line); font-size: 11.5px; white-space: nowrap; overflow: hidden; }
 .fg-tag { font: 10px var(--mono); color: var(--fg-acc); border: 1px solid var(--fg-acc-ln); background: var(--fg-acc-soft); border-radius: 5px; padding: 1px 6px; flex: none; }
@@ -207,6 +240,9 @@ html[data-theme="light"] .fg-studio {
 .fg-viewswitch { display: inline-flex; flex: none; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; background: var(--fg-soft); }
 .fg-viewswitch button { border: 0; background: transparent; color: var(--muted); font: inherit; font-size: 10.5px; padding: 2px 7px; cursor: pointer; }
 .fg-viewswitch button[aria-pressed="true"] { background: var(--fg-acc-soft); color: var(--fg-acc); font-weight: 700; }
+.fg-head-btn { height: 22px; display: inline-flex; align-items: center; gap: 4px; padding: 0 7px; border: 1px solid var(--line); border-radius: 5px; background: var(--fg-soft); color: var(--text-dim); font: inherit; font-size: 10.5px; white-space: nowrap; flex: none; cursor: pointer; }
+.fg-head-btn:hover { border-color: var(--fg-acc); color: var(--fg-acc); }
+.fg-head-btn[aria-pressed="true"] { border-color: var(--fg-acc); color: var(--fg-acc); background: var(--fg-acc-soft); }
 
 /* 左：设计稿 */
 .fg-design-body { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 10px 12px; overflow: hidden; }
@@ -214,10 +250,6 @@ html[data-theme="light"] .fg-studio {
 .fg-design-body .live-stage { min-height: 0; }
 .fg-design-body > .pulse-agent-message { padding: 10px 2px 6px; }
 .figma-open-browser { margin: 0; align-self: flex-start; }
-.fg-evidence { flex: none; border-top: 1px solid var(--line); padding: 8px 12px; background: var(--fg-soft); }
-.fg-evidence summary { cursor: pointer; font-size: 11px; color: var(--text-dim); display: flex; align-items: center; gap: 6px; white-space: nowrap; overflow: hidden; }
-.fg-evidence summary small { color: var(--muted); font: 10px var(--mono); margin-left: auto; }
-.fg-evidence pre { margin: 6px 0 0; color: var(--text-dim); font: 11px/1.65 var(--mono); overflow: auto; white-space: pre-wrap; max-height: 96px; }
 
 /* 中：AI 翻译轴 */
 .fg-spine { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 9px; min-width: 0; }
@@ -269,7 +301,9 @@ html[data-theme="light"] .fg-studio {
 .fg-preview-wrap .pulse-agent-message { padding: 10px 12px; }
 
 /* ---- bottom cards ---- */
-.fg-bottom { display: grid; grid-template-columns: 1.15fr 1fr; gap: 10px; margin-top: 10px; }
+/* ---- 台账卡片（搬进弹窗；原来是底部 .fg-bottom 两卡）---- */
+.fg-ledger-cards { display: grid; grid-template-columns: 1.3fr 1fr; gap: 10px; align-items: start; }
+.fg-ledger-cards .fg-toks { grid-template-columns: 1fr; }
 .fg-card { border: 1px solid var(--line); border-radius: 12px; background: var(--fg-card); padding: 10px 12px; min-width: 0; display: flex; flex-direction: column; gap: 8px; overflow: hidden; }
 .fg-card h3 { font-size: 12.5px; font-weight: 800; display: flex; align-items: center; gap: 7px; margin: 0; color: var(--text); }
 .fg-card h3 small { font: 10px var(--mono); color: var(--muted); font-weight: 500; margin-left: auto; }
@@ -295,12 +329,71 @@ html[data-theme="light"] .fg-studio {
 .fg-prog i { display: block; height: 100%; border-radius: 99px; background: linear-gradient(90deg, var(--fg-acc), var(--fg-acc2)); transition: width .4s; }
 .fg-empty { margin: 0; font-size: 11px; color: var(--muted); line-height: 1.7; }
 
+/* ---------------------------------------------------------------------------
+ * 弹窗（2026-12-24 v14）：读到的节点属性 / 翻译台账
+ * 居中对话框 + 共用一层遮罩；不依赖 <dialog>（项目里叠层/遮罩都走浮层类）。
+ * ------------------------------------------------------------------------- */
+/* 弹窗是 fixed 居中的：.panel 的入场动画（desk.css 的 desk-rise，fill both）会让
+   .panel 在动画结束后仍挂着 transform 当包含块 —— 弹窗不居中、遮罩只盖住面板。
+   reqdev 这一块改成 backwards：动画结束时回到 transform: none。 */
+#pane-reqdev > .panel { animation-fill-mode: backwards; }
+.fg-modal-mask { position: fixed; inset: 0; z-index: 82; background: rgba(6, 4, 2, .62); opacity: 0; pointer-events: none; transition: opacity .18s; }
+.fg-modal-mask.on { opacity: 1; pointer-events: auto; }
+.fg-modal { position: fixed; left: 50%; top: 50%; z-index: 83; width: min(830px, calc(100vw - 48px)); max-height: min(84vh, 690px); display: flex; flex-direction: column; background: var(--panel-solid); border: 1px solid var(--border-strong); border-radius: 14px; box-shadow: 0 46px 100px -30px rgba(0, 0, 0, .88), 0 0 0 1px rgba(0, 0, 0, .32); opacity: 0; pointer-events: none; transform: translate(-50%, -46%) scale(.985); transition: opacity .18s, transform .2s cubic-bezier(.2, .7, .2, 1); }
+.fg-modal.on { opacity: 1; pointer-events: auto; transform: translate(-50%, -50%); }
+.fg-modal.evidence { width: min(660px, calc(100vw - 48px)); }
+.fg-modal-head { flex: none; display: flex; align-items: center; gap: 9px; padding: 13px 16px; border-bottom: 1px solid var(--line); white-space: nowrap; overflow: hidden; }
+.fg-modal-head h2 { margin: 0; font-size: 14.5px; font-weight: 800; color: var(--text); }
+.fg-modal-meta { font: 10px var(--mono); color: var(--muted); overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.fg-modal-close { margin-left: auto; width: 26px; height: 26px; flex: none; display: grid; place-items: center; border: 1px solid var(--line); border-radius: 6px; background: var(--fg-soft); color: var(--text-dim); font-size: 14px; line-height: 1; cursor: pointer; }
+.fg-modal-close:hover { border-color: var(--fg-acc); color: var(--fg-acc); }
+.fg-modal-body { flex: 1; min-height: 0; overflow: auto; padding: 14px 16px 16px; }
+.fg-modal-lead { margin: 0 0 11px; font-size: 11.5px; color: var(--muted); line-height: 1.7; }
+.fg-modal-lead b { color: var(--text-dim); font-weight: 600; }
+.fg-modal-foot { flex: none; display: flex; align-items: center; gap: 8px; padding: 8px 16px; border-top: 1px solid var(--line); background: var(--fg-soft); font-size: 10.5px; color: var(--muted); border-radius: 0 0 14px 14px; white-space: nowrap; overflow: hidden; }
+.fg-modal-foot b { color: var(--text-dim); font-weight: 600; }
+.fg-ev-list { display: flex; flex-direction: column; gap: 10px; }
+.fg-ev-item h4 { margin: 0 0 6px; font-size: 11.5px; font-weight: 700; color: var(--text); display: flex; align-items: center; gap: 7px; }
+.fg-ev-item h4 small { font: 10px var(--mono); color: var(--muted); font-weight: 500; }
+.fg-ev-pre { margin: 0; border: 1px solid var(--line); border-radius: 10px; background: var(--term, var(--fg-soft)); padding: 9px 11px; color: var(--text-dim); font: 11px/1.75 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; overflow: auto; max-height: 230px; }
+.fg-ledger-sum { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; margin-bottom: 10px; }
+.fg-ls-lab { font-size: 11px; font-weight: 700; color: var(--text); margin-right: 2px; }
+.fg-ls-chip { display: inline-flex; align-items: center; gap: 4px; font: 10px var(--mono); border: 1px solid var(--line); border-radius: 5px; padding: 1px 6px; background: var(--fg-soft); color: var(--text-dim); }
+.fg-ls-chip i { width: 8px; height: 8px; border-radius: 2px; display: block; flex: none; }
+.fg-ls-chip b { color: var(--fg-ok); font-weight: 700; }
+.fg-ls-chip.miss { color: var(--muted); opacity: .85; }
+.fg-ls-chip.miss b { color: var(--muted); }
+
+/* ---------------------------------------------------------------------------
+ * 抽屉：生成参数（2026-12-24 v13 原型）：右侧滑出 + 遮罩，默认收起
+ * 里面是原封不动的 ParamRail（id 仍为 #param-rail-reqdev），只把外框去掉。
+ * ------------------------------------------------------------------------- */
+:root { --fg-drawer-w: 440px; }
+.fg-dr-mask { position: fixed; inset: 0; z-index: 80; background: rgba(6, 4, 2, .58); opacity: 0; pointer-events: none; transition: opacity .2s; }
+.fg-dr-mask.on { opacity: 1; pointer-events: auto; }
+.fg-drawer { position: fixed; top: 0; right: 0; bottom: 0; z-index: 81; width: var(--fg-drawer-w); max-width: 92vw; display: flex; flex-direction: column; background: var(--panel-solid); border-left: 1px solid var(--border-strong); box-shadow: -34px 0 70px -30px rgba(0, 0, 0, .8); transform: translateX(103%); transition: transform .24s cubic-bezier(.2, .7, .2, 1); }
+.fg-drawer.on { transform: none; }
+.fg-dr-head { flex: none; display: flex; align-items: flex-start; gap: 10px; padding: 16px 18px 12px; border-bottom: 1px solid var(--line); }
+.fg-dr-head h2 { margin: 0; font-size: 15px; font-weight: 800; color: var(--text); }
+.fg-dr-head p { margin: 3px 0 0; font-size: 11.5px; color: var(--muted); line-height: 1.6; }
+.fg-dr-cnt { margin-left: auto; padding-top: 3px; font: 10px var(--mono); color: var(--muted); white-space: nowrap; }
+.fg-dr-cnt b { color: var(--fg-acc); font-weight: 700; }
+.fg-dr-close { width: 26px; height: 26px; flex: none; display: grid; place-items: center; border: 1px solid var(--line); border-radius: 6px; background: var(--fg-soft); color: var(--text-dim); font-size: 14px; line-height: 1; cursor: pointer; }
+.fg-dr-close:hover { border-color: var(--fg-acc); color: var(--fg-acc); }
+.fg-dr-body { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 12px 18px 16px; }
+.fg-dr-rail.prail { position: static; top: auto; max-height: none; flex: 1; min-height: 0; border: 0; border-radius: 0; background: transparent; }
+.fg-dr-rail .prail-head, .fg-dr-rail .prail-hint, .fg-dr-rail .prail-foot { display: none; }
+.fg-dr-rail .prail-body { padding: 0; }
+.fg-dr-foot { flex: none; display: flex; align-items: center; gap: 10px; padding: 10px 18px; border-top: 1px solid var(--line); background: var(--fg-soft); }
+.fg-dr-foot small { font-size: 10.5px; color: var(--muted); }
+.fg-dr-done { margin-left: auto; height: 32px; padding: 0 16px; border: 0; border-radius: 7px; background: linear-gradient(140deg, var(--fg-acc), var(--fg-acc2)); color: var(--pulse-ink, #25130a); font-size: 12px; font-weight: 700; cursor: pointer; }
+
 @keyframes fg-blink { 50% { opacity: .25; } }
 @keyframes fg-dotpulse { 50% { box-shadow: 0 0 0 5px var(--fg-acc-soft); } }
 @keyframes fg-ring { 0% { transform: scale(.9); opacity: .9; } 100% { transform: scale(1.5); opacity: 0; } }
 @keyframes fg-hue { to { filter: hue-rotate(360deg); } }
 @media (max-width: 1250px) {
-  .fg-twin { grid-template-columns: minmax(0, 1fr) 64px minmax(0, 1.1fr); }
+  .fg-twin { grid-template-columns: minmax(0, 1.6fr) 54px minmax(0, 1fr); }
 }
 @media (max-width: 900px) {
   .fg-headline { flex-direction: column; align-items: flex-start; }
@@ -309,7 +402,7 @@ html[data-theme="light"] .fg-studio {
   .fg-spine { display: none; }
   .fg-design-pane { height: 360px; }
   .fg-code-pane { height: 430px; }
-  .fg-bottom { grid-template-columns: minmax(0, 1fr); }
+  .fg-ledger-cards { grid-template-columns: minmax(0, 1fr); }
 }
 @media (prefers-reduced-motion: reduce) {
   .fg-orb, .fg-orb i, .fg-chip.now i, .fg-fp.now::before, .fg-caret, .fg-tag.on { animation: none !important; }

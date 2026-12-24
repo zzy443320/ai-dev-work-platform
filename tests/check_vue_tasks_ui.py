@@ -146,12 +146,20 @@ def run(base: str, *, errors: list, consoles: list) -> None:
             page.wait_for_timeout(350)
             check(f"#pane-{tab} 切过去 .active",
                   page.eval_on_selector(f"#pane-{tab}", "el => el.classList.contains('active')"))
+            # 2026-12-24 v13 原型：reqdev 七条参数收进右侧**抽屉**（默认收起）。
+            # 控件仍在 DOM 里，但要数 advanced 组得先把抽屉点开。
+            if tab == "reqdev":
+                page.click("#btn-reqdev-params")
+                page.wait_for_timeout(350)
             # 参数轨把 advanced 组默认折叠（新契约）：先展开再数控件，
             # 否则「齐全」这条锁的其实是折叠前那份旧版全展开形态。
             adv = page.query_selector(f"#btn-{tab}-params-advanced")
             if adv:
                 adv.click()
                 page.wait_for_timeout(200)
+            if tab == "reqdev":
+                page.keyboard.press("Escape")
+                page.wait_for_timeout(300)
             missing = page.evaluate("""ids => ids.filter(id => !document.getElementById(id))""", ids)
             check(f"{tab} 页控件齐全（{len(ids)} 个）", not missing, str(missing))
 
@@ -166,12 +174,21 @@ def run(base: str, *, errors: list, consoles: list) -> None:
         # ── 3. Figma 转代码：取稿通道切换落 localStorage ──
         page.evaluate("() => switchTab('reqdev')")
         page.wait_for_timeout(300)
-        # 参数形态改版（2026-10-13）：reqdev 七条参数含长文本 → **常驻参数轨**。
-        # 轨是这一屏 grid 的真实第二列，不再是要点开、还会让主列让位的浮层抽屉，
-        # 所以「先点修改参数」这一步消失；反过来锁住新契约。
-        check("参数轨常驻（无抽屉）",
-              page.is_visible("#param-rail-reqdev")
-              and not page.query_selector("#btn-reqdev-params"))
+        # 2026-12-24 v13/v14：reqdev 的参数从「常驻参数轨（布局第二列）」改成
+        # **右侧抽屉**（带遮罩，默认收起）—— 顶部不再被 7 条参数占掉一块，画布放大。
+        # 反过来锁住新契约：默认关着，点「生成参数」才出抽屉，参数仍完整在抽屉里。
+        # is_visible 对「translateX 到屏外」的抽屉仍是 True，所以按 .on 类与 aria-expanded 判。
+        drawer_cls = lambda: (page.get_attribute("#reqdev-params-drawer", "class") or "").split()
+        check("参数抽屉默认收起（不再常驻参数轨）",
+              "on" not in drawer_cls()
+              and page.get_attribute("#btn-reqdev-params", "aria-expanded") == "false"
+              and page.eval_on_selector("#param-rail-reqdev .pf", "el => !!el"))
+        page.click("#btn-reqdev-params")
+        page.wait_for_timeout(350)
+        check("点「生成参数」打开抽屉，参数都在里面",
+              "on" in drawer_cls()
+              and page.get_attribute("#btn-reqdev-params", "aria-expanded") == "true"
+              and page.eval_on_selector("#param-rail-reqdev", "el => Math.round(el.getBoundingClientRect().width)") >= 300)
         page.click("#req-figma-mode .seg-btn[data-mode='browser']")
         page.wait_for_timeout(200)
         saved = page.evaluate("() => localStorage.getItem('figma-fetch-mode')")
