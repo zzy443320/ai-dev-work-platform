@@ -695,3 +695,17 @@
 - ③ 顺手修掉一个潜伏 bug：selftest 路由把裸 `_load_settings()` 传给编排器，playwright 段没有 screenshot_dir，run() 兜底到 `cwd/screenshots` —— 真实实例恰好与 /screenshots 挂载一致所以没暴露，临时实例（env 指走数据目录）截图链接全 404。已在 DEFAULT_SETTINGS.playwright 补 `screenshot_dir`（env 感知）。判定表/环境摘要里的「截图」链接因此全部真正可用。
 - 文件：scripts/selftest.py（_json_repair_truncated / _JUDGE_BATCH 分批 / 重试 / 进度细节）、web/state.py（playwright.screenshot_dir 默认值）、frontend/src/styles/params.css（selftest 双栏登记）、views/SelfTestPane.vue（过程区 + 截图缩略条）、composables/useSelfTest.js（阶段轮询）、tests/check_selftest.py（+3 截断容错）、tests/check_vue_selftest_ui.py（+2 缩略条）。
 - 影响：需重启后端；前端已重新构建。回归：check_selftest（52）、check_vue_selftest_ui（36）全绿。
+
+## 2026-12-24 15:55 · 修复 · 内嵌看稿 403 Request blocked：无头 UA 被 Figma 的 CloudFront 拦，补上两步登录代填
+
+- 内容：「Figma 转代码 → 内嵌看稿」打开设计稿，画面里红字 403 ERROR「Request blocked…CloudFront」；状态栏还显示「已登录」。修好后自动过登录墙并直接看到设计稿。
+- 做法：两层原因。① 直接原因：Figma 前面的 CloudFront 会对 Playwright 无头模式默认 UA（含 `HeadlessChrome/153…`）直接回 403；实测同一地址换成桌面 Chrome UA 就正常，所以 `launch_persistent_context` / `new_context` 统一盖 `DESKTOP_UA`（浏览器兜底通道 `_figma_fetch_via_browser` 也一并改；顺手修掉 fallback 分支把 `viewport` 传给 `launch()` 的 TypeError）。② 过了 WAF 才发现 profile 里的 Figma 登录态已过期，设计稿地址变成 Figma 的登录墙「Sign up or log in to view」；原来的代填只认「邮箱+密码同屏」表单，而 Figma 是两步（先邮箱 → Continue with email → 密码框才出现 → Log in），且「自动取稿」会话（figma_design=true）压根不跑代填。现在：`_maybe_autologin` 兼容两步表单；登录墙是 SPA 异步渲染的（goto 刚返回时还没有表单），截帧周期里只要还是 `login_page` 且该 URL 没试过就补试（1.5s 节流）；自动取稿会话同样代填；`login` 判定把 email 输入框也算 `login_page`（之前登录墙下徽标还显示「已登录」）。
+- 文件：scripts/live_browser.py（DESKTOP_UA / _LOGIN_FORM / _try_autologin_later / 两步代填 / fallback 修法）、web/routers/tasks.py（_figma_fetch_via_browser 用 DESKTOP_UA）、tests/check_live_browser.py（UA 断言 + 两步登录用例 + UI 点选前滚动到画面、坐标改到节点真实中心）。
+- 影响：需重启后端（已重启）；前端产物原本停在 12-19 的旧构建（最新源码没 build），已重新 `npm run build`。实测：内嵌看稿 自动代填登录 → 设计稿加载成功；check_live_browser 15 项全绿；tests/test_figma_workflow.py 7 项通过。
+
+## 2026-12-24 16:05 · 修复 · 内嵌看稿提示「已在运行」却不显示画面、停止按钮点不动
+
+- 内容：刷新页面（或上一轮遗留了会话）后再点「内嵌看稿」，面板显示「未连接」「人工控制」，画面空白只报一句「内嵌浏览器已在运行；先停止当前会话再开新的。」，而「停止会话」按钮是灰的，没法停也没法开。
+- 做法：后端单会话约束本身没问题，是前端丢了状态又不会自愈。① `refreshStatus()` 原来看到 `starting` 就直接 return，而面板 onMounted 的 refreshStatus 与 openLive 里的 start 是并发的——它被跳过，于是后端明明有会话，前端 `running` 永远是 false（按钮 disabled）；已去掉这个跳过；② `openLive` 打开前不先问后端，`openedSession` 是模块级变量、刷新即失，换稿的「先停旧再开新」分支永远不成立；改为面板 `open()` 开场先 `refreshStatus()` 对齐后端：地址一致（或自动取稿已认领）直接复用已有会话，地址不同就先静默停旧再开新；③ `start()` 撞 409 时再对齐一次状态、能接上就接上而不是报错；④ 帧流加 `!abort` 守卫，避免 refreshStatus 与 start 各开一条流。
+- 文件：frontend/src/composables/useLiveBrowser.js、frontend/src/components/LiveBrowserPanel.vue、frontend/src/views/ReqdevPane.vue、tests/check_live_browser.py
+- 影响：需重新构建前端（npm run build）+ 刷新页面；后端无改动。回归：check_live_browser 16 项全绿（新增「刷新后点内嵌看稿能接上已有会话」）。

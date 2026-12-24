@@ -18,7 +18,6 @@ const { openArtifact } = useArtifacts()
 const studio = ref(null)
 const liveOn = ref(false)
 const livePanel = ref(null)
-let openedSession
 
 const { draft: handoff, take } = useReqHandoff()
 watch(handoff, (draft) => {
@@ -37,17 +36,10 @@ async function openLive(automatic = false) {
   liveOn.value = true
   studio.value?.showBrowser()
   await nextTick()
-  const current = livePanel.value?.session
-  const figmaDesign = automatic || current?.design_url === url
-  if (livePanel.value?.running && current?.id && current.id === openedSession &&
-      ((current.design_url || current.url) !== url || (automatic && !current.design_url))) {
-    await livePanel.value.close()
-    liveOn.value = true
-    await nextTick()
-  }
-  const opened = await livePanel.value?.open(url, figmaDesign)
-  if (opened) openedSession = opened.id
-  return opened
+  // 已有会话的「同地址接用 / 换地址先停再开」统一交给面板 open()：
+  // 它会先向后端对齐状态（页面刷新 / 上次遗留会话时前端 running 为 false，
+  // 不先同步就会一直撞 409「已在运行」）。
+  return livePanel.value?.open(url, automatic)
 }
 
 function onInspected(record) {

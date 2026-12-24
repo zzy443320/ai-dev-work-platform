@@ -47,8 +47,23 @@ onMounted(() => { refreshStatus() })
 
 async function open(url, figmaDesign = false) {
   err.value = ''
-  if (running.value && figmaDesign && session.value?.design_url === url) return session.value
-  try { return await start(url, figmaDesign) } catch (e) {
+  // 先跟后端对齐：刷新页面 / 上次遗留会话时，前端 running 还是 false，
+  // 但后端已经在跑 —— 不先问一次就会撞 409「已在运行」而画面空白。
+  await refreshStatus()
+  const s = session.value
+  if (running.value && s) {
+    // 已有会话：地址对得上（或自动取稿已认领过这份稿）就接着看，不重开
+    if (figmaDesign ? s.design_url === url : (s.url === url || s.design_url === url)) return s
+    // 地址换了：先静默停掉旧会话再开新的（不走 close，避免父级把面板卸掉）
+    try { await stop() } catch (_) { /* 旧会话可能已死，接着开新的 */ }
+  }
+  try {
+    return await start(url, figmaDesign)
+  } catch (e) {
+    // 竞态：刚对齐完又被别的请求占了会话 → 再对齐一次，能接上就接上
+    if (e && (e.status === 409 || /已在运行/.test(String(e.message || '')))) {
+      if (await refreshStatus() && session.value) return session.value
+    }
     err.value = String(e.message || e)
     return null
   }

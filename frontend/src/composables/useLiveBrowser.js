@@ -25,14 +25,19 @@ let streamDone = true           // 当前帧流是否已自然结束（done / �
 export function useLiveBrowser() {
   /** 开会话并接帧流。失败抛 ApiError（409 = 已有会话在跑）。 */
   async function start(url, figmaDesign = false) {
-    if (running.value || starting.value) throw new Error('内嵌浏览器已在运行')
+    if (running.value || starting.value) {
+      // status=409 与后端「已有会话在跑」同码：调用方据此走「接上已有会话」分支
+      const e = new Error('内嵌浏览器已在运行')
+      e.status = 409
+      throw e
+    }
     starting.value = true
     try {
       const r = await http.post('/api/live/start', { url, figma_design: figmaDesign })
       frameData.value = ''
       session.value = r.session
       running.value = true
-      _consume()
+      if (!abort) _consume()       // refreshStatus 可能已先接上帧流，别开第二条
       return r.session
     } finally {
       starting.value = false
@@ -104,11 +109,13 @@ export function useLiveBrowser() {
   async function refreshStatus() {
     try {
       const r = await http.get('/api/live/status')
-      if (starting.value) return false
+      // ⚠️ 不要再按 starting 跳过了：打开面板时 onMounted 的 refreshStatus
+      // 与 openLive 里的 start 是并发的，它会看到 starting=true 直接返回 ——
+      // 结果后端明明有会话，前端却永远停在「未连接」、停止按钮也点不了。
       running.value = !!r.running
       session.value = r.session
       if (r.running && !abort && !reconnectTimer) _consume()
-      return r.running
+      return !!r.running
     } catch (_) {
       return false
     }

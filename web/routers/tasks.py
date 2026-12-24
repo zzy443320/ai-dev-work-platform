@@ -29,7 +29,7 @@ from scripts.chat_attachments import (AttachmentError, DOC_MERGE_MAX_CHARS,
                                       merge_doc_text)  # noqa: E402
 from scripts.figma_fetcher import FigmaClient, FigmaError, parse_figma_url  # noqa: E402
 from scripts.figma_inspector import inspect_design  # noqa: E402
-from scripts.live_browser import manager as browser_manager  # noqa: E402
+from scripts.live_browser import DESKTOP_UA, manager as browser_manager  # noqa: E402
 from scripts.task_modules import TASK_LABELS, TaskError, mock_task_result, run_task  # noqa: E402
 
 router = APIRouter()
@@ -91,11 +91,13 @@ def _figma_fetch_via_browser(url: str, node_id: str) -> dict:
                 user_data_dir=str(SCREENSHOT_DIR / "_figma_profile"),
                 headless=True,
                 viewport={"width": 1600, "height": 1000},
+                user_agent=DESKTOP_UA,
             )
             browser = None
         except Exception:
             browser = p.chromium.launch(headless=True)
-            ctx = browser.new_context(viewport={"width": 1600, "height": 1000})
+            ctx = browser.new_context(viewport={"width": 1600, "height": 1000},
+                                      user_agent=DESKTOP_UA)
         child = ctx.pages[0] if getattr(ctx, "pages", None) else ctx.new_page()
         try:
             child.goto(full, wait_until="domcontentloaded", timeout=45000)

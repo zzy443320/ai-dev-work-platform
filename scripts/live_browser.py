@@ -50,7 +50,16 @@ BURST_INTERVAL = 0.09
 JPEG_QUALITY = 60
 GOTO_TIMEOUT = 30_000
 
+# Figma 前面的 CloudFront 会把无头浏览器 UA（含 "HeadlessChrome"）直接 403
+# 「Request blocked」（2026-12-24 实测：换成桌面 Chrome UA 就能过），
+# 所以所有上下文统一盖成桌面 Chrome 的 UA。
+DESKTOP_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+              "(KHTML, like Gecko) Chrome/153.0.0.0 Safari/537.36")
+
 _LOGIN_URL_RE = re.compile(r"/(login|signin|sign-in|auth|sso|passport)(\.\w+)?([/?#]|$)", re.I)
+# 登录页 / 登录墙（Figma 未登录看设计稿时只给一个邮箱输入框）的判据。
+# 只认 password 会漏掉两步登录的第一步：那时页面上只有 email 框 → 会被误标成「已登录」。
+_LOGIN_FORM = "input[type=password], input[type=email], input[autocomplete*=username]"
 _LAYER_ROW = '[role="treeitem"], [data-testid^="layer-row"], [data-layer-id]'
 _INTERACTIVE = 'button, a, input, select, textarea, [contenteditable="true"], [role="menuitem"]'
 
@@ -77,6 +86,7 @@ class LiveSession:
             "driving": "agent", "error": "", "started_at": 0.0,
         }
         self._autologin_url = ""                # 已对哪个 URL 试过代填（防无限重试）
+        self._autologin_next_at = 0.0           # 补试节流（防每帧都去查表单）
         # 以下字段只允许 worker 线程碰
         self._pw = None
         self.ctx = None
@@ -206,18 +216,20 @@ class LiveSession:
         self._pw = sync_playwright().start()
         try:
             self.ctx = self._pw.chromium.launch_persistent_context(
-                user_data_dir=str(PROFILE_DIR), headless=True, viewport=VIEWPORT)
+                user_data_dir=str(PROFILE_DIR), headless=True, viewport=VIEWPORT,
+                user_agent=DESKTOP_UA)
         except Exception:
-            self.browser = self._pw.chromium.launch(headless=True, viewport=VIEWPORT)
-            self.ctx = self.browser.new_context(viewport=VIEWPORT)
+            self.browser = self._pw.chromium.launch(headless=True)
+            self.ctx = self.browser.new_context(viewport=VIEWPORT, user_agent=DESKTOP_UA)
         self.page = self.ctx.pages[0] if getattr(self.ctx, "pages", None) else self.ctx.new_page()
         try:
             self.page.goto(full_url, wait_until="domcontentloaded", timeout=GOTO_TIMEOUT)
         except Exception as e:
             raise LiveBrowserError(f"打开页面失败: {e}")
         self._info_set(url=full_url)
-        if not self.design_url:
-            self._maybe_autologin()
+        # 两种会话都试一次代填：自动取稿（design_url 有值）同样可能落在登录墙，
+        # 之前只在非设计稿会话代填，自动取稿一遇登录过期就卡在「请人工登录」。
+        self._maybe_autologin()
         self._refresh_info()
         self._capture()
 
@@ -245,6 +257,19 @@ class LiveSession:
             self.frame = png
             self.frame_seq += 1
         self._refresh_info()
+        self._try_autologin_later()
+
+    def _try_autologin_later(self) -> None:
+        """登录墙是 SPA 异步渲染的：goto 刚返回时页面上还没有邮箱框，代填会落空。
+        之后截帧周期里只要还是 login_page、且这个 URL 还没试过，就补试一次。"""
+        url = self.info.get("url") or ""
+        if self.info.get("login") != "login_page" or not url or url == self._autologin_url:
+            return
+        if time.time() < self._autologin_next_at:
+            return
+        self._autologin_next_at = time.time() + 1.5
+        self._maybe_autologin()
+        self._refresh_info()
 
     def _refresh_info(self) -> None:
         if self.page is None:
@@ -256,7 +281,7 @@ class LiveSession:
             return
         login = self.info.get("login")
         if login != "error":
-            if _LOGIN_URL_RE.search(url) or self.page.locator("input[type=password]").count():
+            if _LOGIN_URL_RE.search(url) or self.page.locator(_LOGIN_FORM).count():
                 login = "login_page"
             elif url:
                 login = "ok"
@@ -266,26 +291,42 @@ class LiveSession:
     def _maybe_autologin(self) -> None:
         """只在「页面明确是登录表单」时代填账号密码——不猜登录页（verifier 的纪律）。
 
-        Figma 网页端有账号密码登录表单（与官方 API 不同）；SSO / 验证码场景
-        代填不会命中，状态停在 login_page，前端提示人工接管。"""
+        兼容两种表单：
+        * 一屏式（邮箱 + 密码同屏，老站点/假站点）：填完直接点登录；
+        * Figma 的两步登录墙：先只有邮箱框 → 点「Continue with email」→
+          密码框才出现 → 填密码点「Log in」。之前只认同屏的密码框，
+          两步登录第一步就退出，自动取稿永远卡在登录墙。
+        SSO / 验证码代填不会命中，状态停在 login_page，前端提示人工接管。"""
         s = _load_settings()
         fig = s.get("figma") or {}
         account, password = (fig.get("account") or "").strip(), fig.get("password") or ""
         if not (account and password) or self.page is None:
             return
         try:
-            self._autologin_url = self.page.url or ""   # 无论成败，这个 URL 只试一次
             email_el = self.page.locator(
                 "input[name=email], input[type=email], input[autocomplete*=username]").first
-            pass_el = self.page.locator("input[type=password]").first
-            if not (email_el.count() and pass_el.count() and email_el.is_visible()):
+            if not (email_el.count() and email_el.is_visible()):
                 return
+            # 确认页面上真有表单才记为「这个 URL 试过了」；没表单就留给下一帧补试
+            self._autologin_url = self.page.url or ""
             email_el.fill(account, timeout=4000)
+            pass_el = self.page.locator("input[type=password]").first
+            if not (pass_el.count() and pass_el.is_visible()):
+                nxt = self.page.locator(
+                    "button:has-text('Continue with email'), button:has-text('继续使用邮箱')").first
+                if not nxt.count():
+                    return
+                nxt.click(timeout=4000)
+                try:
+                    pass_el.wait_for(state="visible", timeout=8000)
+                except Exception:
+                    return
             pass_el.fill(password, timeout=4000)
             btn = self.page.locator(
                 "button[type=submit], button:has-text('登录'), button:has-text('Log in')").first
             if btn.count():
                 btn.click(timeout=4000)
+                self.burst_until = time.time() + 1.2
                 try:
                     self.page.wait_for_load_state("networkidle", timeout=12000)
                 except Exception:

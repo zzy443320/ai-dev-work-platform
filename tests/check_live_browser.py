@@ -61,7 +61,7 @@ APP_PAGE = """<!doctype html><meta charset="utf-8"><title>工作台 · 假站点
  #panel{position:fixed;right:0;top:0;width:300px;bottom:0;background:#f2f2f2;padding:12px;box-sizing:border-box}
 </style>
 <script>
- if (!sessionStorage.getItem('auth')) location.href='/login';
+ if (!sessionStorage.getItem('auth')) location.href = location.search.indexOf('two') >= 0 ? '/login2' : '/login';
  function selectNode(){
    document.getElementById('panel').innerHTML =
      '<b>Button / primary</b><br>宽 375<br>高 48<br>填充 #1F6FEB<br>圆角 12<br>字号 14';
@@ -70,10 +70,34 @@ APP_PAGE = """<!doctype html><meta charset="utf-8"><title>工作台 · 假站点
 <div id="canvas"><div id="node1" onclick="selectNode()">Button</div></div>
 <div id="panel">未选中</div>"""
 
+# Figma 未登录打开设计稿时的登录墙形态：先只有邮箱框 →「Continue with email」→ 才弹密码框。
+TWO_STEP_PAGE = """<!doctype html><meta charset="utf-8"><title>登录 · 假站点（两步）</title>
+<style>body{margin:0;font:14px/1.6 sans-serif}form{width:320px;margin:120px auto;padding:24px;border:1px solid #ccc}</style>
+<form id="step1" onsubmit="return next()">
+  <h3>Sign up or log in</h3>
+  <input id="email" name="email" type="email" autocomplete="username" style="width:100%;display:block;margin:8px 0">
+  <button type="submit" id="next">Continue with email</button>
+</form>
+<form id="step2" style="display:none" onsubmit="return doLogin()">
+  <input id="password" name="password" type="password" style="width:100%;display:block;margin:8px 0">
+  <button type="submit" id="go">Log in</button>
+</form>
+<script>
+function next(){ document.getElementById('step1').style.display='none';
+  document.getElementById('step2').style.display='block'; return false; }
+function doLogin(){ sessionStorage.setItem('auth','1'); location.href='/'; return false; }
+</script>"""
+
 
 class _Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        body = APP_PAGE if self.path == "/" else LOGIN_PAGE
+        if self.path == "/":
+            body = APP_PAGE
+        elif self.path.startswith("/login2"):
+            body = TWO_STEP_PAGE
+        else:
+            body = LOGIN_PAGE
+        self.server.last_ua = self.headers.get("User-Agent", "")
         code = 200
         self.send_response(code)
         self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -112,6 +136,9 @@ def main() -> int:
             # ---- 1. 开会话：落在登录页 → 配置里的账号密码代填 → 进工作台 ----
             snap = _api(srv.base, "/api/live/start", {"url": base + "/"})["session"]
             check("开会话成功", snap.get("alive") is not None, json.dumps(snap, ensure_ascii=False)[:120])
+            ua = getattr(site, "last_ua", "")
+            check("浏览器 UA 不带 HeadlessChrome（Figma 的 CloudFront 会拿它 403）",
+                  ("HeadlessChrome" not in ua) and ("Chrome/" in ua), ua[:90])
 
             login = "login_page"
             for _ in range(40):
@@ -174,6 +201,20 @@ def main() -> int:
             check("停止后能再次开会话（profile 未被残留进程占住）",
                   bool(snap2 and snap2.get("session", {}).get("alive")), last_err if not snap2 else "")
             _api(srv.base, "/api/live/stop", {}, timeout=60)
+
+            # ---- 6. 两步登录（Figma 登录墙形态）：邮箱 → Continue with email → 密码 → Log in ----
+            _api(srv.base, "/api/live/start", {"url": base + "/?two=1"}, timeout=60)
+            login2, url2 = "login_page", ""
+            for _ in range(40):
+                time.sleep(0.5)
+                sess = _api(srv.base, "/api/live/status").get("session") or {}
+                login2, url2 = sess.get("login") or "", sess.get("url") or ""
+                if login2 == "ok":
+                    break
+            check("两步登录墙也被代填并进入工作台",
+                  login2 == "ok" and url2.rstrip("/") == base.rstrip("/"),
+                  f"login={login2} url={url2}")
+            _api(srv.base, "/api/live/stop", {}, timeout=60)
     finally:
         site.shutdown()
 
@@ -205,16 +246,22 @@ def main() -> int:
                 opened = pg.eval_on_selector(
                     "#live-browser-panel", "el => el.offsetParent !== null")
                 check("UI：内嵌看稿面板打开", bool(opened))
-                # 点节点（240,300 是 mock 节点中心）；允许重试两次
+                # 点节点（260,320 是 mock 节点中心：left 200 + 宽 120/2，top 300 + 高 40/2）；允许重试两次
                 ok_click = False
                 for _ in range(3):
+                    # 新版工作台的 内嵌看稿 面板可能在折叠线以下：先滚到画面再算坐标，
+                    # 否则按页面绝对坐标点出去会落到视口外面（实测点不中节点）。
+                    pg.evaluate(
+                        "() => { const i = document.querySelector('.live-frame');"
+                        " if (i) i.scrollIntoView({block: 'center'}); }")
+                    pg.wait_for_timeout(150)
                     box = pg.evaluate("""() => {
                       const i = document.querySelector('.live-frame');
                       const r = i.getBoundingClientRect();
                       const s = Math.min(r.width/1440, r.height/900);
                       const w = 1440*s, h = 900*s;
-                      return {x: r.left + (r.width-w)/2 + 240*s,
-                              y: r.top + (r.height-h)/2 + 300*s}; }""")
+                      return {x: r.left + (r.width-w)/2 + 260*s,
+                              y: r.top + (r.height-h)/2 + 320*s}; }""")
                     pg.mouse.click(box["x"], box["y"])
                     pg.wait_for_timeout(1500)
                     txt = pg.evaluate(
@@ -223,6 +270,21 @@ def main() -> int:
                         ok_click = True
                         break
                 check("UI：点选节点 → 属性文本回到面板", ok_click)
+                # 刷新页面（前端 running 丢了）后再点「内嵌看稿」：后端会话还在跑，
+                # 应该接上已有会话而不是报 409「已在运行」+ 停止按钮变灰点不了。
+                pg.reload(wait_until="networkidle")
+                pg.wait_for_timeout(1200)
+                pg.evaluate("() => window.switchTab('reqdev')")
+                pg.wait_for_timeout(300)
+                pg.fill("#req-figma-url", site_base + "/")
+                pg.click("#btn-figma-live")
+                pg.wait_for_timeout(2600)
+                errtext = pg.evaluate(
+                    "() => { const e = document.querySelector('.live-err'); return e ? e.textContent : '' }")
+                has_frame = pg.evaluate("() => !!document.querySelector('.live-frame')")
+                check("UI：刷新后点内嵌看稿能接上已有会话（不报 409）",
+                      (not errtext) and bool(has_frame),
+                      (errtext[:80] if errtext else "") or ("" if has_frame else "没画面"))
                 pg.click("#btn-live-stop")
                 pg.wait_for_timeout(1500)
                 st = _api(srv.base, "/api/live/status")
