@@ -489,7 +489,8 @@ async def _execute_task(body: Dict, on_delta=None, on_event=None, disconnected=N
             def inspect():
                 with usage.task("reqdev", title=title or TASK_LABELS[kind], step="figma_inspection"):
                     vision = AIModel({**ai_cfg, "model": vision_model}) if vision_model else ai
-                    return inspect_design(session, url, vision, ctx["requirement"], emit, cancelled)
+                    return inspect_design(session, url, vision, ctx["requirement"], emit, cancelled,
+                                          fallback_ai=ai)
 
             evidence = await run_in_threadpool(inspect)
             preloaded = ctx["design"][:4000]

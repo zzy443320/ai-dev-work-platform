@@ -47,11 +47,11 @@ class FixtureAI:
     _extract_json = staticmethod(json.loads)
 
     def __init__(self, config):
-        pass
+        self.config = config
 
     def complete_text(self, prompt, *, max_tokens, images):
         assert "Fixture title" in prompt
-        assert images[0]["data_uri"].startswith("data:image/jpeg;base64,")
+        assert images and images[0]["data_uri"].startswith("data:image/jpeg;base64,")
         return {"text": '{"targets":[{"id":0},{"id":0},{"id":9}]}'}
 
     def complete(self, prompt, system, *, max_tokens, on_delta):
@@ -87,6 +87,39 @@ def test_auto_figma_selection_streams_into_code_and_saves_preview_entry(client, 
     assert artifact["preview_entry"] == COMPONENT["path"]
     assert artifact["files"][0]["content"] == COMPONENT["content"]
     assert artifact["figma_url"] == DESIGN and artifact["status"] == "pending"
+
+
+def test_vision_model_failure_falls_back_to_main_model(client, tmp_path):
+    """视觉模型名在网关不存在时，主模型应带图接手，而不是整条取稿 422 中断。"""
+    class BrokenVisionAI(FixtureAI):
+        def complete_text(self, prompt, *, max_tokens, images):
+            return {"text": "", "error": "网关返回 HTTP 422（http HTTP 422，0.5s）"}
+
+    used_models = []
+
+    def make_ai(cfg):
+        used_models.append(cfg.get("model"))
+        return BrokenVisionAI(cfg) if cfg.get("model") == "bad-vision" else FixtureAI(cfg)
+
+    store = ArtifactStore(tmp_path)
+    with (
+        patch.object(tasks.browser_manager, "get", return_value=FixtureBrowser()),
+        patch.object(tasks, "_load_settings", return_value={}),
+        patch.object(tasks, "_pipeline_config",
+                     return_value={"ai": {"vision_model": "bad-vision", "model": "main"}}),
+        patch.object(tasks, "_mcp_toolkit", return_value=([], lambda *_: "")),
+        patch.object(tasks, "AIModel", make_ai),
+        patch.object(tasks, "_astore", return_value=store),
+    ):
+        response = client.post("/api/tasks/reqdev/stream", json={
+            "figma_url": DESIGN, "figma_session": FixtureBrowser.id, "framework": "Vue 3 + TypeScript",
+        })
+    assert response.status_code == 200
+    events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
+    assert events[-1]["type"] == "done" and events[-1]["result"]["ok"]
+    assert used_models[:2] == ["main", "bad-vision"]
+    assert any(e.get("message") == "视觉模型不可用，改用主模型识别节点" for e in events)
+    assert any(e["type"] == "inspection" for e in events)
 
 
 @pytest.mark.parametrize("url", [

@@ -709,3 +709,10 @@
 - 做法：后端单会话约束本身没问题，是前端丢了状态又不会自愈。① `refreshStatus()` 原来看到 `starting` 就直接 return，而面板 onMounted 的 refreshStatus 与 openLive 里的 start 是并发的——它被跳过，于是后端明明有会话，前端 `running` 永远是 false（按钮 disabled）；已去掉这个跳过；② `openLive` 打开前不先问后端，`openedSession` 是模块级变量、刷新即失，换稿的「先停旧再开新」分支永远不成立；改为面板 `open()` 开场先 `refreshStatus()` 对齐后端：地址一致（或自动取稿已认领）直接复用已有会话，地址不同就先静默停旧再开新；③ `start()` 撞 409 时再对齐一次状态、能接上就接上而不是报错；④ 帧流加 `!abort` 守卫，避免 refreshStatus 与 start 各开一条流。
 - 文件：frontend/src/composables/useLiveBrowser.js、frontend/src/components/LiveBrowserPanel.vue、frontend/src/views/ReqdevPane.vue、tests/check_live_browser.py
 - 影响：需重新构建前端（npm run build）+ 刷新页面；后端无改动。回归：check_live_browser 16 项全绿（新增「刷新后点内嵌看稿能接上已有会话」）。
+
+## 2026-12-24 16:15 · 修复 · Figma 自动取稿「网关返回 HTTP 422」：视觉模型名在当前网关不存在
+
+- 内容：点自动取稿时运行日志停在「AI 正在识别与需求相关的节点」，随后报「无法识别 Figma 节点：网关返回 HTTP 422」。原因是配置里的视觉模型 `qwen-max` 在当前网关（ingress.lfans.cn）根本不存在（响应体 `model not found: qwen-max`），而原降级逻辑又用同一个坏模型重试，于是两次都 422 直接中断。
+- 做法：① 本地把 `ai.vision_model` 改为当前网关可用且支持图片的 `deepseek-flash`（实测带图调用通过）；② 自动取稿增加逐级降级：视觉模型失败 → 主模型带图接手 → 仅按图层列表选点，不再因为单个视觉配置问题打断整条链路；③ 补回归用例「视觉模型失败时主模型带图接手」。
+- 文件：scripts/figma_inspector.py、web/routers/tasks.py、tests/test_figma_workflow.py
+- 影响：重启后端生效；工单截图识图等共用视觉模型的链路也一并恢复（原先因模型名错误静默跳过）。
