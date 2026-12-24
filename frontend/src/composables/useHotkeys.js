@@ -54,6 +54,7 @@ export function useHotkeys({ activeTab }) {
   }
 
   function onKey(e) {
+    if (document.querySelector('dialog[open]')) return
     const mod = e.metaKey || e.ctrlKey
     const typing = isTypingTarget(document.activeElement)
 

@@ -122,7 +122,9 @@ def main() -> int:
             page.on("console", lambda m: errors.append(f"console.{m.type}: {m.text}")
                     if m.type == "error" else None)
 
-            page.goto(srv.base + "/", wait_until="domcontentloaded")
+            # `?view=classic`：`/` 默认已切到图谱工作台（Atlas），本文件断言的是
+            # 经典层的顶栏页签条（.tt-tab），必须显式声明。
+            page.goto(srv.base + "/?view=classic", wait_until="domcontentloaded")
             page.evaluate("() => localStorage.setItem('ui-layout', 'top')")
             page.reload(wait_until="domcontentloaded")
             page.wait_for_selector(".tt-tab", timeout=10000)

@@ -49,8 +49,7 @@ export const ARTIFACT_TAB_LABEL = {
 export const STAGE_FLOW_TAB = 'defect'
 
 /**
- * 流水线五阶段的唯一事实来源。App.vue 的阶段细轨与 StageRing 的环形盘
- * 都读这一份 —— 阶段名改了两边必须一起变，所以收拢成常量而不是各自写字面量。
+ * 缺陷修复运行区的五个阶段。
  * 键用 label 不用 name：check_vue_migration 用 name:'(\w+)' 的正则数页签顺序，
  * 这里的 name 会把断言搅乱。
  */

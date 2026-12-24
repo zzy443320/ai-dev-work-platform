@@ -12,24 +12,29 @@
 // 配套升级为可驱动 el-select）。作用范围 / 启用的勾选保留原生 checkbox：
 // 界面用例用 page.check('#ext-skill-scope-reqdev') 直接勾选，el-switch 改 DOM
 // 结构会让它失效，而原 .switch 已是自绘开关，外壳不动。
-import { onMounted, nextTick, ref, watch } from 'vue'
+import { computed, onMounted, nextTick, ref, watch } from 'vue'
 import { useExtensions, EXT_SCOPE_TEXT, EXT_SCOPE_KEYS } from '../composables/useExtensions.js'
-import { useFold } from '../composables/useFold.js'
 import { useModuleParams } from '../composables/useModuleParams.js'
 import ParamDrawer from '../components/ParamDrawer.vue'
+import WorkspaceViews from '../components/WorkspaceViews.vue'
 
 const {
   skills, mcp, extError, loadExtensions,
-  skillFormVisible, editingSkillId, skillName, skillDesc, skillContent,
+  skillFormVisible, skillName, skillDesc, skillContent,
   skillScope, skillEnabled, showSkillForm, hideSkillForm, saveSkill,
   toggleSkill, deleteSkill,
-  mcpFormVisible, editingMcpId, mcpName, mcpTransport, mcpTimeout, mcpEnabled,
+  mcpFormVisible, mcpName, mcpTransport, mcpTimeout, mcpEnabled,
   mcpCommand, mcpArgs, mcpEnv, mcpCwd, mcpUrl, mcpHeaders,
   formTest, mcpOut, showMcpForm, hideMcpForm, testMcpForm, testMcp,
   saveMcp, toggleMcp, deleteMcp,
 } = useExtensions()
 
-const { isCollapsed, toggleFold } = useFold()
+const view = ref('skill')
+const views = [{ value: 'skill', label: 'Skill' }, { value: 'mcp', label: 'MCP' }]
+const skillId = ref('')
+const mcpId = ref('')
+const selectedSkill = computed(() => skills.value.find((item) => item.id === skillId.value) || skills.value[0])
+const selectedMcp = computed(() => mcp.value.find((item) => item.id === mcpId.value) || mcp.value[0])
 
 // ── 扩展能力的两个表单进右侧抽屉 ─────────────────────────────────────
 // 与另外五个模块不同，这里**默认关着**：技能 / MCP 列表才是这个模块的主体，
@@ -102,7 +107,10 @@ onMounted(loadExtensions)
 </script>
 
 <template>
-  <section class="panel" id="ext-skill-panel">
+  <div class="workspace-panel-stack">
+  <WorkspaceViews v-model="view" label="扩展类型" :options="views" />
+  <p v-if="extError" class="workspace-status" role="alert">{{ extError }}</p>
+  <section v-show="view === 'skill'" class="panel" id="ext-skill-panel">
     <div class="panel-head">
       <h2>
         <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10" /><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3" /><path d="M12 17h.01" /></svg>
@@ -116,12 +124,13 @@ onMounted(loadExtensions)
     </div>
     <!-- 表单不再内联展开在列表上方（2026-09-30 改版）：搬进右侧参数抽屉，
          见文件末尾的 ParamDrawer。主区 = 计数 + 列表，一眼看完。 -->
-    <div id="skill-list" class="ext-list">
+    <div class="workspace-columns"><div id="skill-list" class="ext-list">
       <div v-if="!skills.length" class="empty">还没有技能。新增后，启用的技能会自动注入对应 AI 任务的 system prompt。</div>
       <div v-for="s in skills" :key="s.id" class="ext-card" :class="{ 'ext-off': !s.enabled }">
         <div class="ext-head">
           <span class="st" :class="s.enabled ? 'st-applied' : 'st-rejected'">{{ s.enabled ? '启用' : '停用' }}</span>
-          <b>{{ s.name || '' }}</b>
+          <button type="button" class="workspace-pick" :aria-pressed="selectedSkill?.id === s.id"
+                  @click="skillId = s.id">{{ s.name || s.id }}</button>
           <span class="muted">{{ s.description || '' }}</span>
           <span class="ext-actions">
             <el-button size="small" class="btn-mini" @click="toggleSkill(s.id)">{{ s.enabled ? '停用' : '启用' }}</el-button>
@@ -130,12 +139,17 @@ onMounted(loadExtensions)
           </span>
         </div>
         <div class="ext-scopes"><template v-for="(t, i) in scopeTexts(s)" :key="i"><span class="probe-kw">{{ t }}</span>{{ ' ' }}</template></div>
-        <pre class="ext-content">{{ skillPreview(s) }}</pre>
       </div>
     </div>
+    <section v-if="selectedSkill" class="workspace-card">
+      <h3>{{ selectedSkill.name || selectedSkill.id }}</h3>
+      <p>{{ selectedSkill.description }}</p>
+      <p class="workspace-status">作用范围 · {{ scopeTexts(selectedSkill).join('、') }}</p>
+      <pre class="ext-content">{{ skillPreview(selectedSkill) }}</pre>
+    </section></div>
   </section>
 
-  <section class="panel" id="ext-mcp-panel">
+  <section v-show="view === 'mcp'" class="panel" id="ext-mcp-panel">
     <div class="panel-head">
       <h2>
         <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="20" height="8" rx="2" /><rect x="2" y="14" width="20" height="8" rx="2" /><path d="M6 6h.01M6 18h.01" /></svg>
@@ -148,26 +162,33 @@ onMounted(loadExtensions)
       </el-button>
     </div>
     <!-- 表单同样搬进右侧参数抽屉（#mcp-form 的 id 与全部字段 id 原样保留在抽屉里） -->
-    <div id="mcp-list" class="ext-list">
+    <div class="workspace-columns"><div id="mcp-list" class="ext-list">
       <div v-if="!mcp.length" class="empty">还没有 MCP 服务。添加并启用后，它的工具会出现在「需求开发 / Figma 转代码 / 接口联调 / 代码测试」的 AI 可调用工具列表里。</div>
       <div v-for="s in mcp" :key="s.id" class="ext-card" :class="{ 'ext-off': !s.enabled }">
         <div class="ext-head">
           <span class="st" :class="s.enabled ? 'st-applied' : 'st-rejected'">{{ s.enabled ? '启用' : '停用' }}</span>
           <span class="probe-kw">{{ s.transport === 'http' ? 'HTTP' : 'stdio' }}</span>
-          <b>{{ s.name || '' }}</b>
+          <button type="button" class="workspace-pick" :aria-pressed="selectedMcp?.id === s.id"
+                  @click="mcpId = s.id">{{ s.name || s.id }}</button>
           <span class="muted ext-where">{{ mcpWhere(s) }}</span>
           <span class="ext-actions">
-            <el-button size="small" class="btn-mini" @click="testMcp(s.id)">测试</el-button>
+            <el-button size="small" class="btn-mini" @click="mcpId = s.id; testMcp(s.id)">测试</el-button>
             <el-button size="small" class="btn-mini" @click="toggleMcp(s.id)">{{ s.enabled ? '停用' : '启用' }}</el-button>
             <el-button size="small" class="btn-mini" @click="onEditMcp(s.id)">编辑</el-button>
             <el-button size="small" class="btn-mini" @click="onDeleteMcp(s.id)">删除</el-button>
           </span>
         </div>
-        <div class="mcp-test-out" :id="`mcp-out-${s.id}`" v-html="mcpOut[s.id] || ''" />
       </div>
     </div>
+    <section v-if="selectedMcp" class="workspace-card">
+      <h3>{{ selectedMcp.name || selectedMcp.id }}</h3>
+      <p class="workspace-status">{{ selectedMcp.transport === 'http' ? 'HTTP' : 'stdio' }} · {{ selectedMcp.enabled ? '已启用' : '已停用' }}</p>
+      <div v-if="mcpOut[selectedMcp.id]" class="mcp-test-out" :id="`mcp-out-${selectedMcp.id}`" v-html="mcpOut[selectedMcp.id]" />
+      <p v-else class="empty">暂无连接检查记录。</p>
+    </section></div>
     <p class="panel-note">安全说明：MCP 工具只在 AI 生成产出物的过程中被调用，结果仅作为模型参考；本应用不执行工具返回的任何指令。<br>stdio 服务以你配置的命令在本机启动。</p>
   </section>
+  </div>
 
   <!-- ── 右侧参数抽屉：技能表单 ── -->
   <ParamDrawer name="extensions:skill" title="技能" :default-open="false"

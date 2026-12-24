@@ -4,23 +4,32 @@
 共享状态与配置一律从 web.state 取，端点的路径/入参/返回结构与切分前一致。
 """
 
+import asyncio
+import json
+import shutil
+import subprocess
+import threading
 from pathlib import Path
 from typing import Dict, List
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
-from web.state import (SCREENSHOT_DIR, _acquire_run, _as_bool, _astore, _astore_att,
+from web.state import (PROJECT_ROOT, SCREENSHOT_DIR, _acquire_run, _as_bool, _astore, _astore_att,
                        _body_json, _busy_detail, _extensions, _load_settings,
                        _mcp_toolkit, _pipeline_config, _release_run,
                        _run_progress, _run_snapshot, _skills_text)
+from web.streaming import _sse
 from scripts import usage  # noqa: E402
 from scripts.ai_model import AIModel  # noqa: E402
 from scripts.artifact import ArtifactStore  # noqa: E402
 from scripts.chat_attachments import (AttachmentError, DOC_MERGE_MAX_CHARS,
                                       merge_doc_text)  # noqa: E402
 from scripts.figma_fetcher import FigmaClient, FigmaError, parse_figma_url  # noqa: E402
+from scripts.figma_inspector import inspect_design  # noqa: E402
+from scripts.live_browser import manager as browser_manager  # noqa: E402
 from scripts.task_modules import TASK_LABELS, TaskError, mock_task_result, run_task  # noqa: E402
 
 router = APIRouter()
@@ -243,17 +252,119 @@ async def req_upload_attachment(req: Request):
 @router.post("/api/tasks/run")
 async def tasks_run(req: Request):
     """需求开发 / Figma 转代码 / 接口联调 / 代码测试：AI 产出「产出物」，只存 JSON 不写仓库。"""
+    return await _execute_task(await _body_json(req))
+
+
+@router.post("/api/tasks/reqdev/stream")
+async def reqdev_stream(req: Request):
+    body = await _body_json(req)
+    body["task"] = "reqdev"
+    queue = asyncio.Queue()
+    loop = asyncio.get_running_loop()
+    connected = True
+    disconnected = threading.Event()
+    auto = bool(body.get("figma_session"))
+
+    def publish(event):
+        if connected:
+            queue.put_nowait(event)
+
+    def delta(kind, text):
+        if kind == "content" and text:
+            loop.call_soon_threadsafe(publish, {"type": "delta", "text": text})
+        if kind == "reset":
+            loop.call_soon_threadsafe(publish, {"type": "reset"})
+
+    async def execute():
+        try:
+            result = await _execute_task(
+                body, on_delta=delta,
+                on_event=lambda event: loop.call_soon_threadsafe(publish, event),
+                disconnected=disconnected if auto else None,
+            )
+            if isinstance(result, JSONResponse):
+                error = json.loads(result.body).get("error") or "任务执行失败"
+                publish({"type": "fatal", "error": error})
+            else:
+                publish({"type": "done", "result": result})
+        except HTTPException as exc:
+            publish({"type": "fatal", "error": str(exc.detail)})
+        except Exception as exc:
+            publish({"type": "fatal", "error": str(exc)})
+
+    async def events():
+        nonlocal connected
+        task = asyncio.create_task(execute())
+        try:
+            while True:
+                try:
+                    event = await asyncio.wait_for(queue.get(), timeout=15)
+                except asyncio.TimeoutError:
+                    yield ": ping\n\n"
+                    continue
+                yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+                if event["type"] in ("done", "fatal"):
+                    await task
+                    return
+        finally:
+            connected = False
+            disconnected.set()
+
+    return _sse(events)
+
+
+class PreviewFile(BaseModel):
+    path: str = Field(min_length=1, max_length=260)
+    content: str = Field(max_length=160_000)
+
+
+class FigmaPreviewBody(BaseModel):
+    framework: str = Field(max_length=60)
+    entry: str = Field(default="", max_length=260)
+    files: list[PreviewFile] = Field(min_length=1, max_length=12)
+
+
+@router.post("/api/tasks/reqdev/preview")
+def reqdev_preview(body: FigmaPreviewBody):
+    """Compile generated files in memory. The compiler never runs their JavaScript."""
+    if sum(len(file.content) for file in body.files) > 320_000:
+        raise HTTPException(413, "预览文件内容超过上限。")
+    node = shutil.which("node")
+    if not node:
+        raise HTTPException(503, "页面预览需要本机 Node.js 和前端依赖。")
+    compiler = PROJECT_ROOT / "frontend" / "scripts" / "figma-preview.mjs"
+    try:
+        result = subprocess.run([node, str(compiler)], input=body.model_dump_json(),
+                                capture_output=True, encoding="utf-8", timeout=12,
+                                check=False)
+    except subprocess.TimeoutExpired as e:
+        raise HTTPException(422, "代码预览编译超时。") from e
+    except OSError as e:
+        raise HTTPException(503, "无法启动页面预览编译器。") from e
+    if result.returncode != 0:
+        raise HTTPException(503, "页面预览编译器不可用，请检查前端依赖。")
+    compiled = json.loads(result.stdout)
+    if compiled.get("error"):
+        raise HTTPException(422, compiled["error"])
+    return compiled
+
+
+async def _execute_task(body: Dict, on_delta=None, on_event=None, disconnected=None):
     # 先窥一眼占用只为把 409 说得清（是谁、跑了多久）；真正的原子占用在下面
     # `_acquire_run` 那一步完成。中间的 MCP 握手可能耗时，两者之间被抢先是允许的，
     # 届时 acquire 返回 None 同样回 409。
     if _run_snapshot().get("running"):
         return JSONResponse({"error": _busy_detail("跑任务")}, status_code=409)
-    body = await _body_json(req)
     kind = str(body.get("task") or "").strip()
     if kind not in _TASK_KINDS:
         raise HTTPException(400, f"task 必须是 {'/'.join(_TASK_KINDS)}")
 
     s = _load_settings()
+    figma_session = body.get("figma_session") if kind == "reqdev" and on_event else None
+    if figma_session:
+        session = browser_manager.get()
+        if session is None or session.id != figma_session:
+            raise HTTPException(409, "Figma 浏览器会话已结束，请重新打开设计稿。")
     ctx = {
         # 需求开发（req）：需求原文是主输入，与 reqdev 的「需求描述」分开存 ——
         # 一个是分诊依据，一个是生成代码时的补充说明，混用会让提示词互相污染。
@@ -360,6 +471,31 @@ async def tasks_run(req: Request):
         return JSONResponse({"error": _busy_detail("跑任务"),
                              "run": _run_snapshot()}, status_code=409)
     try:
+        def cancelled():
+            return cancel.is_set() or (disconnected is not None and disconnected.is_set())
+
+        if figma_session:
+            def emit(event):
+                if event["type"] == "phase":
+                    _run_progress(cancel, stage=event["phase"], stage_detail=event["message"])
+                on_event(event)
+
+            url = str(body.get("figma_url") or "").strip()
+            ctx["figma_url"] = url
+            vision_model = str(ai_cfg.get("vision_model") or "").strip()
+
+            def inspect():
+                with usage.task("reqdev", title=title or TASK_LABELS[kind], step="figma_inspection"):
+                    vision = AIModel({**ai_cfg, "model": vision_model}) if vision_model else ai
+                    return inspect_design(session, url, vision, ctx["requirement"], emit, cancelled)
+
+            evidence = await run_in_threadpool(inspect)
+            preloaded = ctx["design"][:4000]
+            ctx["design"] = evidence + (f"\n\n预先读取的图层结构：\n{preloaded}" if preloaded else "")
+            if cancelled():
+                raise TaskError("已停止自动取稿。")
+            emit({"type": "phase", "phase": "generation", "message": "正在根据已读属性生成代码"})
+
         if ai.mode == "mock" or ai_cfg.get("mock"):
             payload = mock_task_result(kind, ctx)
             payload["ai_mode"] = ai.mode
@@ -377,13 +513,17 @@ async def tasks_run(req: Request):
                                 step=kind):
                     return run_task(kind, ai, ctx, skills_text=skills_text,
                                     tool_specs=tool_specs, tool_executor=tool_executor,
-                                    progress=_progress)
+                                    progress=_progress, on_delta=on_delta)
 
             payload = await run_in_threadpool(_job)
+        if figma_session and cancelled():
+            raise TaskError("已停止生成。")
+        if kind == "reqdev":
+            payload["figma_url"] = ctx.get("figma_url", "")
         if not title:
             title = {k: (payload.get("summary") or "")[:60] for k in (kind,)}.get(kind) \
                     or TASK_LABELS.get(kind, kind)
-    except TaskError as e:
+    except (TaskError, FigmaError) as e:
         raise HTTPException(400, str(e))
     except Exception as e:
         return JSONResponse({"error": f"任务执行失败: {e}"}, status_code=500)

@@ -35,7 +35,8 @@ def run():
     with sync_playwright() as p:
         b = p.chromium.launch()
         pg = b.new_page(viewport={"width": 1440, "height": 920})
-        pg.goto(BASE, wait_until="domcontentloaded")
+        # `?view=classic`：`/` 默认已切到图谱工作台（Atlas），本文件断言的是经典层。
+        pg.goto(BASE + "/?view=classic", wait_until="domcontentloaded")
 
         # ---- 1. 更新日志：①②③ 分点各自一行 ----
         # goto 用的是 domcontentloaded，此时 Vue 可能还没挂载（顶栏按钮是组件渲染出来的）。

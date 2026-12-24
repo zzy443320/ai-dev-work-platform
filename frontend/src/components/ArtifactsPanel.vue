@@ -12,6 +12,7 @@ const props = defineProps({
   label: { type: String, default: '' },
   /** 面板是否显示（旧版靠 hidden class 切换） */
   visible: { type: Boolean, default: false },
+  kind: { type: String, default: '' },
   /** id 后缀：问答页签把面板收进了自己的浮层抽屉（ChatPane），页面上可能同时存在
    *  两个实例（el-tab-pane 切走不卸载）——同 id 会让按 id 取元素的用例/脚本拿到
    *  错的那份。浮层实例传 idSuffix，id 变成 `artifact-panel-<suffix>` 等。 */
@@ -27,7 +28,8 @@ const props = defineProps({
 
 const emit = defineEmits(['open'])
 
-const { sorted, error, badge, timeText, loadArtifacts } = useArtifacts()
+const { listFor, timeText } = useArtifacts()
+const list = computed(() => listFor(props.kind))
 
 const typeLabel = computed(() => props.label || '产出物')
 /** 带 idSuffix 时生成唯一 id，否则保持原 id（既有用例的契约） */
@@ -41,17 +43,17 @@ const pid = (base) => (props.idSuffix ? `${base}-${props.idSuffix}` : base)
       <h2>
         <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l9 5v10l-9 5-9-5V7Z" /><path d="M12 12l9-5M12 12v10M12 12L3 7" /></svg>
         <span :id="pid('artifact-type-label')">{{ typeLabel }}</span>（AI 生成，未写入仓库）
-        <span class="count-badge" :class="{ alert: badge.alert, hidden: badge.hidden }"
-              :id="pid('artifact-count')">{{ badge.text }}</span>
+        <span class="count-badge" :class="{ alert: list.badge.alert, hidden: list.badge.hidden }"
+              :id="pid('artifact-count')">{{ list.badge.text }}</span>
       </h2>
     </div>
     <div :id="pid('artifacts')" class="proposal-grid">
-      <div v-if="error" class="empty">产出物加载失败: {{ error }}</div>
-      <div v-else-if="!sorted.length" class="empty">{{ emptyHint }}</div>
+      <div v-if="list.error" class="empty">产出物加载失败: {{ list.error }}</div>
+      <div v-else-if="!list.sorted.length" class="empty">{{ emptyHint }}</div>
       <!-- 卡片是「点开详情」的按钮，就得能用键盘按：el-card 渲染的是 div，
            只挂 @click 时 Tab 走不到、回车也没反应（全量走查用键盘 Tab 25 次
            一次都没经过任何一张卡）。role/tabindex/Enter·Space 三件一起给。 -->
-      <el-card shadow="never" v-for="a in sorted" :key="a.id" class="pcard" :class="`pc-${a.status || 'pending'}`"
+      <el-card shadow="never" v-for="a in list.sorted" :key="a.id" class="pcard" :class="`pc-${a.status || 'pending'}`"
                tabindex="0" role="button" :aria-label="`打开产出物 ${a.title || a.id || ''}`"
                @click="emit('open', a.id)"
                @keydown.enter.prevent="emit('open', a.id)"

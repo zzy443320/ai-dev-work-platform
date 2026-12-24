@@ -22,6 +22,7 @@ import { useRunLease } from '../composables/useRunLease.js'
 import { useToast } from '../composables/useToast.js'
 import { useArtifacts } from '../composables/useArtifacts.js'
 import ParamLayout from '../components/ParamLayout.vue'
+import WorkspaceViews from '../components/WorkspaceViews.vue'
 
 const {
   reqDoc, reqFigma, reqScope, reqCodeContext, reqPlanNotes, reqDeliver,
@@ -29,7 +30,7 @@ const {
   reqAtts, reqAttUploading, uploadReqAttachments, removeReqAttachment,
   REQ_ATT_ACCEPT, REQ_ATT_MAX,
 } = useTasks()
-const { send } = useReqHandoff()
+const { send, apiDraft } = useReqHandoff()
 const { run } = useRunLease()
 const { toast } = useToast()
 const { openArtifact } = useArtifacts()
@@ -62,6 +63,13 @@ const needsDesign = computed(() => !!planResult.value?.needs_design)
 const showApi = computed(() => ['api_data', 'mixed'].includes(planResult.value?.change_type))
 const docChars = computed(() => (reqDoc.value || '').trim().length)
 const deliver = computed(() => reqDeliver.value || 'auto')
+const view = ref('scope')
+const views = [
+  { value: 'scope', label: '范围' },
+  { value: 'implementation', label: '实施' },
+  { value: 'acceptance', label: '验收' },
+  { value: 'source', label: '原文与附件' },
+]
 
 // ---- 需求文档附件（md / txt / pdf）----
 // 上传即解析：PDF 的文字层由服务端抽出并回传预览，用户能当场确认「AI 读到的
@@ -124,18 +132,21 @@ function goDesign() {
   toast('已带上需求，去「Figma 转代码」填设计稿即可', 'ok')
 }
 function goApi() {
+  apiDraft.value = [planResult.value?.summary, ...endpoints.value.map((endpoint) =>
+    [endpoint.method, endpoint.path, endpoint.note]
+      .filter(Boolean).join(' '))].filter(Boolean).join('\n')
   if (window.switchTab) window.switchTab('apidebug')
-  toast('已切到「接口联调」：贴接口文档即可', 'ok')
+  toast('已切到「接口联调」，可核对交接内容', 'ok')
 }
 
 onMounted(restorePlan)
 </script>
 
 <template>
-  <ParamLayout name="req" :model="params">
+  <ParamLayout name="req" :model="params" position="start">
     <template #actions>
       <el-button type="primary" class="btn-primary" id="btn-req" :disabled="running"
-                 @click="runTask('req')">
+                 @click="view = 'scope'; runTask('req')">
         {{ running ? '开发中…' : (deliver === 'triage' ? '生成方案'
           : (hasPlan ? '重新跑一遍' : '开始开发')) }}
       </el-button>
@@ -164,9 +175,11 @@ onMounted(restorePlan)
         </div>
       </div>
 
-      <!-- 需求原文回显：参数轨只有 294px，长需求在里面读不完；这里是能核对的全文。
-           空态走 :empty::before 占位（与 #api-stage / #figma-tree 同一套约定）。 -->
-      <div class="rq-stage">
+      <WorkspaceViews v-model="view" label="需求分析视图" :options="views" />
+      <p v-if="!hasPlan && view !== 'source'" class="workspace-status" role="status">
+        {{ running ? '需求分析中…' : '填写需求或上传附件后开始分析。' }}
+      </p>
+      <div v-show="view === 'source'" class="rq-stage">
         <div class="src-caption">
           <span class="src-title">需求原文（只读回显，AI 的判定依据）</span>
           <span class="src-state" :class="{ hidden: !running }">开发中…</span>
@@ -206,11 +219,11 @@ onMounted(restorePlan)
         <pre v-else id="rq-doc-echo" class="log"
              :data-placeholder="reqAtts.length
                ? `已上传 ${reqAtts.length} 份需求文档：正文由服务端在运行时读取并合并（点附件行的「看解析结果」可核对）。这里也可以再补几句你最在意的约束。`
-               : '还没有需求。在右侧「需求参数」粘贴需求单正文或口述需求，也可以点右上角「上传需求文档」直接传 md / txt / pdf（只改接口字段、改数据映射的需求同样适用）。点「开始开发」后会依次分诊、定位代码、生成改动并自检。'" />
+               : '在「需求参数」粘贴正文，或上传 md / txt / pdf 需求文档。'" />
       </div>
 
       <!-- 分诊结论 + 实施结果。hidden 契约：常驻 DOM 只切 class。 -->
-      <div class="rq-verdict" id="rq-verdict" :class="{ hidden: !hasPlan }">
+      <div v-show="view === 'scope'" class="rq-verdict" id="rq-verdict" :class="{ hidden: !hasPlan }">
         <div class="rq-v-head">
           <span class="rq-v-label">分诊结论</span>
           <el-tag id="rq-type" size="small" effect="light">{{ typeLabel }}</el-tag>
@@ -244,7 +257,7 @@ onMounted(restorePlan)
       </div>
 
       <!-- 改动清单：预演通过的文件才出现在这里，带 +/- 行数与改动目的 -->
-      <div class="rq-result" id="rq-files" :class="{ hidden: !files.length }">
+      <div v-show="view === 'implementation'" class="rq-result" id="rq-files" :class="{ hidden: !files.length && !unresolved.length }">
         <div class="rq-result-head">
           <span class="rq-v-label">可采纳的改动</span>
           <span class="rq-v-meta mono">{{ files.length }} 个文件</span>
@@ -268,7 +281,8 @@ onMounted(restorePlan)
       </div>
 
       <!-- 自检与待确认项：把「没做成的部分」放在明面上，而不是让用户以为全好了 -->
-      <div class="rq-check" id="rq-check" :class="{ hidden: !check.verdict }">
+      <p v-if="view === 'implementation' && hasPlan && !files.length && !unresolved.length" class="empty">本次分析没有生成文件。</p>
+      <div v-show="view === 'acceptance'" class="rq-check" id="rq-check" :class="{ hidden: !check.verdict && !gaps.length && !verify.length }">
         <div class="rq-check-head">
           <span class="rq-v-label">自检</span>
           <span class="rq-check-badge" :class="`is-${check.verdict}`">{{ checkLabel }}</span>
@@ -294,6 +308,7 @@ onMounted(restorePlan)
       </div>
 
       <div class="rq-next">
+        <el-button v-if="view !== 'source'" size="small" @click="view = 'source'">查看或上传附件</el-button>
         <el-button v-if="hasPlan && planResult.id" type="primary" class="btn-primary"
                    id="btn-rq-artifact" :disabled="!files.length"
                    @click="openArtifact(planResult.id)">
@@ -306,7 +321,6 @@ onMounted(restorePlan)
         <span class="rq-next-note" v-else-if="hasPlan && deliver !== 'triage'">本次没有可采纳改动：看上面的自检与「需要确认」</span>
       </div>
 
-      <div class="info-note">「自动完成」会走完整四步：<br>① 需求分诊 → 判变更类型、要不要设计稿；技术栈由 AI 读仓库依赖清单自动识别，不用手选；<br>② 定位代码 → 在仓库里找真实文件与改动锚点；<br>③ 生成改动 → 逐文件产出 find/replace，服务端预演匹配通过才收下；<br>④ 自检 → 复核需求覆盖度，列出没做到的地方。<br>填了 Figma 链接会自动拉取设计稿作为视觉依据（拉取失败不阻断，记进「需要确认」）；需要设计稿时也支持一键带到「Figma 转代码」；产出物人工采纳才写工作区。</div>
     </section>
   </ParamLayout>
 </template>

@@ -37,6 +37,7 @@ def _err(e: LiveBrowserError, code: int = 400) -> HTTPException:
 
 class StartBody(BaseModel):
     url: str
+    figma_design: bool = False
 
 
 class InputBody(BaseModel):
@@ -61,7 +62,7 @@ class InputBody(BaseModel):
 @router.post("/api/live/start")
 def live_start(body: StartBody):
     try:
-        return {"ok": True, "session": manager.start(body.url)}
+        return {"ok": True, "session": manager.start(body.url, figma_design=body.figma_design)}
     except LiveBrowserError as e:
         msg = str(e)
         code = 409 if ("会话在跑" in msg or "已在运行" in msg or "残留锁" in msg) else 400

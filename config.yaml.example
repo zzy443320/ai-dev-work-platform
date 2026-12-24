@@ -13,6 +13,13 @@ ai:
   api_key: ${ANTHROPIC_API_KEY}       # 留空即自动降级为 Mock 模式
   mock: false                         # true = 强制不调外网
 
+  # 工单截图识图（定位用）：把截图里的界面文字/报错抄成可搜索的词。
+  # 主模型不支持视觉时留空 = 降级用 model（多半会失败，失败不影响主流程）；
+  # 常见配置：vision_model: qwen-max / glm-4v / gpt-4o。
+  vision_model:                       # 例：qwen-max
+  vision: on                          # off = 整体关闭识图（内网/控成本）
+  vision_max_tokens: 2000             # 每张图的输出预算（纯抄字，不需长推理）
+
   temperature: 1.0
   max_tokens: 4000
   top_p:                              # 留空则不传该字段

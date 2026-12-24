@@ -119,7 +119,9 @@ def run(base: str, dirs, *, errors: list) -> None:
         page = browser.new_context(viewport={"width": 1680, "height": 1100}).new_page()
         page.on("pageerror", lambda e: errors.append(f"pageerror: {e}"))
         page.on("dialog", lambda d: d.accept())
-        page.goto(base + "/", wait_until="networkidle")
+        # `?view=classic`：`/` 的默认入口已是图谱工作台（Atlas），本文件断言的是
+        # 经典层的 #pane-* 结构。用例必须显式声明测哪一层，不能依赖默认值。
+        page.goto(base + "/?view=classic", wait_until="networkidle")
         page.wait_for_timeout(800)
 
         page.evaluate("() => switchTab('chat')")
@@ -128,7 +130,7 @@ def run(base: str, dirs, *, errors: list) -> None:
         # ── 空态 ──
         empty = page.inner_text("#chat-stream")
         check("空态给出可问样例",
-              "随便问点什么" in empty and "路由" in empty,
+              "有什么想问的" in empty and "路由" in empty,
               empty[:60].replace("\n", " "))
         check("空态说明只读边界", "只读" in page.inner_text("#pane-chat"))
         check("说明条分行（>=2 个 br）",
@@ -346,15 +348,17 @@ def run(base: str, dirs, *, errors: list) -> None:
         page.click("#btn-chat-new")
         page.wait_for_timeout(400)
         check("新建后回到空态",
-              "随便问点什么" in page.inner_text("#chat-stream"))
+              "有什么想问的" in page.inner_text("#chat-stream"))
         page.click("#chat-sessions .chat-chip")
         page.wait_for_timeout(500)
-        page.click("#btn-chat-clear")
+        page.get_by_role("button", name="会话操作").click()
+        page.get_by_role("menuitem", name="清空消息").click()
         page.wait_for_timeout(600)
         check("清空后消息为零、会话仍在",
               page.eval_on_selector_all("#chat-stream .chat-msg", "els => els.length") == 0
               and len(api(base, "/api/chat/sessions")["sessions"]) == 1)
-        page.click("#btn-chat-del")
+        page.get_by_role("button", name="会话操作").click()
+        page.get_by_role("menuitem", name="删除会话").click()
         page.wait_for_timeout(700)
         check("删除后会话列表清空",
               api(base, "/api/chat/sessions")["sessions"] == []

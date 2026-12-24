@@ -72,11 +72,22 @@ const preflight = computed(() => {
 function escape(s) { return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') }
 
 /** 拉一份提案详情并渲染各分区。两种呈现（检视器 / 弹窗）都走这里，只有一份网络请求。 */
+let detailRequest = 0
+
 async function loadDetail(id) {
+  const request = ++detailRequest
+  if (detail.value?.id !== id) {
+    detail.value = null
+    sections.value = null
+    note.value = ''
+    pendingError.value = ''
+    forceConfirm.value = false
+  }
   loading.value = true
   loadError.value = ''
   try {
     const data = await api.proposal(id)
+    if (request !== detailRequest) return false
     detail.value = data
     sections.value = renderProposalSections(data)
     note.value = ((data.decision || {}).note) || ''
@@ -89,22 +100,23 @@ async function loadDetail(id) {
     pendingError.value = ''
     return true
   } catch (e) {
+    if (request !== detailRequest) return false
     loadError.value = String(e)
     toast(`加载提案详情失败: ${e}`, 'err')
     return false
   } finally {
-    loading.value = false
+    if (request === detailRequest) loading.value = false
   }
 }
 
 /** 弹窗呈现（其它页签的入口、以及检视器的「放大」按钮） */
 async function openProposal(id) {
-  if (await loadDetail(id)) visible.value = true
+  if (detail.value?.id === id || await loadDetail(id)) visible.value = true
 }
 
 /** 检视器呈现：点队列行。不弹窗，详情就地展开。 */
 async function selectInline(id) {
-  if (pinnedId.value === id && detail.value) return
+  if (pinnedId.value === id && detail.value?.id === id) return
   pinnedId.value = id
   await loadDetail(id)
 }
@@ -112,7 +124,13 @@ async function selectInline(id) {
 /** 取消选中（Esc / 点关闭）：只收检视器的内容，不动弹窗 */
 function unpin() {
   pinnedId.value = null
-  if (!visible.value) { detail.value = null; sections.value = null; loadError.value = '' }
+  if (!visible.value) {
+    ++detailRequest
+    loading.value = false
+    detail.value = null
+    sections.value = null
+    loadError.value = ''
+  }
 }
 
 function close() {

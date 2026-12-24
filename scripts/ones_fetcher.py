@@ -15,6 +15,8 @@ Two auth modes:
 1. email + password  -> auto login / auto refresh (preferred).
 2. token only        -> pasted from the browser; expiry is reported clearly.
 """
+import re
+import time
 from datetime import datetime, timezone
 from typing import Dict, List, Optional
 
@@ -68,6 +70,11 @@ class OnesClient:
         # best-effort 口径：各部署形状未证实，候选逐个试，失败只记 note。
         self.testcase_apis = list(testcase_apis or []) or None
         self.last_testcase_note: str = ""
+        # 详情/评论都是「一条工单一次请求」，同一条工单会被 pipeline 的多个
+        # 环节问到（定位、附件、知识卡片），缓存替调用方省掉重复往返。
+        self._info_cache: Dict[str, Dict] = {}
+        self._disc_cache: Dict[str, List[Dict]] = {}
+        self.last_comments_note: str = ""
         self.session = requests.Session()
         self._apply_headers()
 
@@ -331,7 +338,251 @@ class OnesClient:
         r.raise_for_status()
         return r.json().get("data") or {}
 
+    # ------------------------------------------ 工单详情 / 评论 / 截图（实测通道）
+    # 这三条通道是**实测**出来的（rdmp.authine.cn 私有部署）：
+    #   · 详情  GET /team/{team}/task/{number|uuid}/info   → 200，带 `desc_rich`
+    #   · 评论  GET /team/{team}/task/{uuid}/messages      → 200，type==discussion
+    #   · 图片  富文本里的 `<img data-uuid="X">` 必须走
+    #           GET /team/{team}/res/attachment/X 现换新链接再下载。
+    #
+    # ⚠ 直接拿 `<img src>` 会 **400**：src 里带一次性签名（token + e=过期时间），
+    # 过了有效期就是死链。这正是「工单截图一张都拿不到」的真因——旧实现猜的
+    # `/task/{uuid}/attachments` 在这套部署上是 404，而真正能用的路是 data-uuid。
+    _INFO_APIS = (
+        "{base}/project/api/project/team/{team}/task/{uuid}/info",
+        "{base}/project/api/project/task/{uuid}/info",
+    )
+    _MESSAGES_APIS = (
+        "{base}/project/api/project/team/{team}/task/{uuid}/messages",
+    )
+    _RES_ATTACH_APIS = (
+        "{base}/project/api/project/team/{team}/res/attachment/{att}",
+    )
+    _IMG_TAG_RE = re.compile(r"<img\b[^>]*>", re.I)
+    _IMG_ATTR_RE = re.compile(r"""([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')""")
+    # 图片文件头：用来把「HTTP 200 + JSON 错误页」挡在门外
+    _IMG_MAGIC = (b"\x89PNG\x0d\x0a", b"\xff\xd8\xff", b"GIF87a", b"GIF89a",
+                  b"RIFF", b"BM")
+
+    def _fill(self, tpl: str, key: str) -> str:
+        return (str(tpl).replace("{base}", self.base_url)
+                .replace("{team}", self.team_uuid or "")
+                .replace("{uuid}", str(key)).replace("{att}", str(key)))
+
+    def _get_json(self, apis, key: str, timeout: Optional[int] = None):
+        """候选模板逐个试，返回 (json, 失败原因)。失败原因只用于 note。
+
+        这套部署的 HTTPS 偶发 SSL EOF（实测一次连续几个请求全挂），
+        所以每个模板给两次机会——「拉不到」必须尽量是确定结果（真的没有），
+        而不是一次网络抖动就被当成「这条工单没评论」。
+        """
+        last = ""
+        for tpl in apis:
+            for attempt in (1, 2):
+                try:
+                    r = self.session.get(self._fill(tpl, key),
+                                         timeout=timeout or self.timeout)
+                except Exception as e:                       # noqa: BLE001
+                    last = type(e).__name__
+                    if attempt == 1:
+                        time.sleep(0.8)
+                    continue
+                if not r.ok:
+                    last = f"HTTP {r.status_code}"
+                    break
+                try:
+                    data = r.json() or {}
+                except ValueError:
+                    last = "非 JSON 响应"
+                    break
+                return data, ""
+        return {}, last
+
+    @staticmethod
+    def _unwrap(node) -> Dict:
+        """各部署的包裹层不一致（{data:{…}} / {data:{data:{…}}}），逐层剥。"""
+        cur = node
+        for _ in range(3):
+            if not isinstance(cur, dict):
+                return {}
+            inner = cur.get("data")
+            if isinstance(inner, dict) and inner and not cur.get("uuid"):
+                cur = inner
+                continue
+            break
+        return cur if isinstance(cur, dict) else {}
+
+    def fetch_task_info(self, issue_uuid: str, use_cache: bool = True) -> Dict:
+        """工单完整详情。`desc_rich` 才是带图片引用的富文本原文。
+
+        失败返回空字典（best-effort）：调用方回退到 GraphQL 列表里的
+        `description`，绝不因为详情拉不到就中断修复主流程。
+        """
+        key = str(issue_uuid)
+        if use_cache and key in self._info_cache:
+            return self._info_cache[key]
+        try:
+            self._ensure_auth()
+        except Exception:                                    # noqa: BLE001
+            return {}
+        if not self.base_url or not key:
+            return {}
+        raw, why = self._get_json(self._INFO_APIS, key)
+        info = self._unwrap(raw) if raw else {}
+        if not info:
+            self.last_attachment_note = self.last_attachment_note or (
+                f"工单详情拉取失败（{why or '空响应'}）")
+            return {}
+        self._info_cache[key] = info
+        return info
+
+    @classmethod
+    def rich_image_refs(cls, html_text: str) -> List[Dict]:
+        """从富文本里抽图片引用：[{uuid, src}]。
+
+        `data-uuid` 是资源 uuid（换新链接用它）；`src` 只是当时的签名直链，
+        过期即 400，仅作为没有 data-uuid 时的兜底。`data:` 内联占位图跳过。
+        """
+        from html import unescape
+        out: List[Dict] = []
+        seen = set()
+        for tag in cls._IMG_TAG_RE.findall(html_text or ""):
+            attrs = {m.group(1).lower(): (m.group(2) or m.group(3) or "")
+                     for m in cls._IMG_ATTR_RE.finditer(tag)}
+            uid = attrs.get("data-uuid") or ""
+            src = unescape(attrs.get("src") or "").strip()
+            if not uid and not src.startswith("http"):
+                continue                      # data:image/gif;base64,… 懒加载占位
+            mark = uid or src
+            if mark in seen:
+                continue
+            seen.add(mark)
+            out.append({"uuid": uid, "src": src})
+        return out
+
+    @staticmethod
+    def _plain(html_text: str) -> str:
+        """富文本 → 纯文本（只求可读，完整清洗在 analyzer.strip_html）。"""
+        from html import unescape
+        t = re.sub(r"<br\s*/?>", "\n", html_text or "", flags=re.I)
+        t = re.sub(r"</(?:p|div|li|h[1-6]|tr)>|<li\b[^>]*>", "\n", t, flags=re.I)
+        t = re.sub(r"<[^>]+>", " ", t)
+        t = unescape(t)
+        return re.sub(r"[ \t]+", " ", re.sub(r"\n{2,}", "\n", t)).strip()
+
+    def fetch_discussions(self, issue_uuid: str,
+                          use_cache: bool = True) -> List[Dict]:
+        """评论区：只要 type=="discussion" 的同事发言。
+
+        `system` 消息是字段变更流水（谁把状态从 A 改成 B），不含缺陷线索，
+        混进来只会把关键词表灌满人名与状态名。返回项带 `images`（评论里的
+        截图），评论区同样是工单信息源，不能只取正文。
+        """
+        key = str(issue_uuid)
+        if use_cache and key in self._disc_cache:
+            return self._disc_cache[key]
+        try:
+            self._ensure_auth()
+        except Exception:                                    # noqa: BLE001
+            return []
+        if not self.base_url or not key:
+            return []
+        raw, why = self._get_json(self._MESSAGES_APIS, key)
+        if not raw:
+            self.last_comments_note = f"评论接口不可用（{why or '空响应'}）"
+            return []
+        node = self._unwrap(raw)
+        msgs = node.get("messages") or node.get("list") or []
+        out: List[Dict] = []
+        for m in msgs if isinstance(msgs, list) else []:
+            if not isinstance(m, dict):
+                continue
+            if str(m.get("type") or "") != "discussion":
+                continue
+            rich = str(m.get("rich_text") or "")
+            text = self._plain(rich or str(m.get("text") or ""))
+            imgs = self.rich_image_refs(rich)
+            if not text and not imgs:
+                continue
+            out.append({
+                "uuid": str(m.get("uuid") or ""),
+                "author": str(m.get("from_name") or m.get("from") or ""),
+                "time": m.get("send_time") or m.get("create_time") or 0,
+                "text": text[:4000],
+                "images": imgs,
+            })
+        # 时间正序：讨论是有来龙去脉的，倒序读会把结论放到证据前面
+        out.sort(key=lambda c: c.get("time") or 0)
+        self._disc_cache[key] = out
+        self.last_comments_note = (f"评论区 {len(out)} 条讨论" if out
+                                   else "工单没有讨论区评论")
+        return out
+
+    def _download_res_image(self, ref: Dict) -> Optional[Dict]:
+        """用 data-uuid 换新链接并下载。换不到才退回签名直链。"""
+        url = ""
+        if ref.get("uuid"):
+            js, _ = self._get_json(self._RES_ATTACH_APIS, str(ref["uuid"]))
+            node = self._unwrap(js) if isinstance(js, dict) else {}
+            url = str((node or {}).get("url")
+                      or (js.get("url") if isinstance(js, dict) else "") or "")
+        if not url:
+            url = str(ref.get("src") or "")
+        if not url.startswith("http"):
+            return None
+        try:
+            r = self.session.get(url, timeout=max(int(self.timeout), 60))
+        except Exception:                                    # noqa: BLE001
+            return None
+        if not r.ok or not r.content:
+            return None
+        head = r.content[:8]
+        if not any(head.startswith(m) for m in self._IMG_MAGIC):
+            return None                       # 200 也可能是 JSON 错误页
+        ctype = (r.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        if not ctype.startswith("image/"):
+            ctype = "image/png" if head.startswith(b"\x89PNG") else "image/jpeg"
+        return {"uuid": str(ref.get("uuid") or ""), "content_type": ctype,
+                "data": r.content}
+
+    def enrich_defect(self, defect: Dict) -> Dict:
+        """把 `desc_rich` 与评论挂到工单字典上（定位、决策、知识卡片共用）。
+
+        只补不改：已有字段一律保留，拉不到的项如实写进 note。这是「工单信息
+        源不遗漏评论区」的落地处——评论正文与评论里的截图都算信息源。
+        """
+        uuid = str(defect.get("id") or "")
+        num = defect.get("number")
+        if not uuid and not num:
+            return defect
+        # 详情：用 uuid 换 desc_rich（number 在部分部署上也能用，先 uuid）
+        info = self.fetch_task_info(uuid) or (self.fetch_task_info(str(num))
+                                              if num else {})
+        rich = str((info or {}).get("desc_rich") or "")
+        if rich.strip():
+            defect["description_rich"] = rich
+        if info.get("uuid"):
+            defect["uuid"] = str(info["uuid"])
+        comments = self.fetch_discussions(defect.get("uuid") or uuid)
+        defect["comments"] = comments
+        defect["discussion_count"] = len(comments)
+        # 「没拿到」与「确实没有」必须分开记：前者是取数失败（可重试），
+        # 后者才是工单真的没有评论。两者都写进 note，不靠默认值猜。
+        defect["comments_note"] = self.last_comments_note
+        defect["info_note"] = "已取到富文本详情" if rich.strip() else (
+            self.last_attachment_note or "详情接口没返回 desc_rich")
+        if comments:
+            body = "\n".join(
+                f"[评论·{c.get('author') or '同事'}] {c.get('text')}".strip()
+                for c in comments if c.get("text"))[:6000]
+            defect["comments_text"] = body
+        n_img = len(self.rich_image_refs(rich)) + sum(
+            len(c.get("images") or []) for c in comments)
+        defect["image_ref_count"] = n_img
+        return defect
+
     # ------------------------------------------------------------- 工单附件
+    # 老通道（猜的 ×N 模板）仅保留为兜底：富文本通道一张都没拿到时才试它。
     DEFAULT_ATTACHMENT_APIS = (
         "{base}/project/api/project/team/{team}/task/{uuid}/attachments",
         "{base}/project/api/project/task/{uuid}/attachments",
@@ -341,48 +592,83 @@ class OnesClient:
         "{base}/project/api/project/attachment/{att}/download",
     )
 
-    def fetch_attachments(self, issue_uuid: str) -> List[Dict]:
-        """尽力拉一条工单的附件图片（汇报人拍的现场截图）。
+    def fetch_attachments(self, issue_uuid: str, info: Optional[Dict] = None,
+                          discussions: Optional[List[Dict]] = None) -> List[Dict]:
+        """拉一条工单的现场截图（描述内嵌图 + 评论里贴的图）。
 
-        **best-effort，三条红线**：① 候选通道逐个试，任何失败都吞掉并记进
-        `last_attachment_note`，绝不抛异常打断修复主流程——附件拉不到只意味着
-        「这次没有截图可看」，不是流水线故障；② 只收图片附件，其它类型直接跳过；
-        ③ 返回项带原始字节，落盘与转多模态载荷是调用方（pipeline）的事。
-        接口形状与部署相关：配置 `ones.attachment_apis` / `ones.attachment_downloads`
-        （分号分隔的 URL 模板，占位 {base} {team} {uuid} {att}）可整体替换候选。
+        主要通道是富文本里的 `data-uuid` → `res/attachment` 换链（实测可下），
+        本部署上 `/task/{uuid}/attachments` 是 404，作为最后兜底。
+        三条红线不变：失败只记 note 不抛异常、只要图片、返回原始字节。
         """
         self.last_attachment_note = ""
         try:
             self._ensure_auth()
-        except Exception as e:
+        except Exception as e:                               # noqa: BLE001
             self.last_attachment_note = f"登录态不可用，跳过附件：{e}"
             return []
         if not self.base_url:
             return []
-        base = self.base_url.rstrip("/")
-        team = self.team_uuid or ""
 
-        def fill(tpl: str, uuid: str) -> str:
-            return (str(tpl).replace("{base}", base).replace("{team}", team)
-                    .replace("{uuid}", str(uuid)).replace("{att}", str(uuid)))
+        info = info if info is not None else self.fetch_task_info(issue_uuid)
+        rich = str((info or {}).get("desc_rich") or "")
+        refs: List[Dict] = [dict(r, source="desc")
+                            for r in self.rich_image_refs(rich)]
+        disc = (discussions if discussions is not None
+                else self.fetch_discussions(issue_uuid))
+        for c in disc or []:
+            for r in c.get("images") or []:
+                refs.append(dict(r, source=f"comment:{c.get('author') or ''}"))
 
+        out: List[Dict] = []
+        seen = set()
+        for ref in refs:
+            if len(out) >= 6:
+                break
+            mark = ref.get("uuid") or ref.get("src")
+            if mark in seen:
+                continue
+            seen.add(mark)
+            got = self._download_res_image(ref)
+            if not got:
+                continue
+            got["name"] = f"ticket-{(ref.get('source') or 'img').split(':')[0]}-{len(out) + 1}.png"
+            got["source"] = ref.get("source") or "desc"
+            out.append(got)
+        if out:
+            self.last_attachment_note = f"富文本通道取到 {len(out)} 张截图"
+            return out
+
+        # 兜底：老式附件列表接口（多数部署上 404，徒劳但不伤害主流程）
+        listed = self._attachments_via_list(issue_uuid)
+        if listed:
+            self.last_attachment_note = (
+                f"富文本通道无图，附件列表通道取到 {len(listed)} 张")
+            return listed
+        if not self.last_attachment_note:
+            self.last_attachment_note = "没有可下载的工单截图"
+        elif not rich and not disc:
+            self.last_attachment_note += "（描述与评论区都没有图片引用）"
+        return []
+
+    def _attachments_via_list(self, issue_uuid: str) -> List[Dict]:
+        """老通道：候选的「附件列表」接口 → 逐个下载。形状未证实，仅兜底。"""
         items: List[Dict] = []
+        note = ""
         for tpl in (self.attachment_apis or self.DEFAULT_ATTACHMENT_APIS):
-            url = fill(tpl, issue_uuid)
+            url = self._fill(tpl, issue_uuid)
             try:
                 r = self.session.get(url, timeout=self.timeout)
-            except Exception as e:
-                self.last_attachment_note = f"附件列表请求失败：{type(e).__name__}"
+            except Exception as e:                           # noqa: BLE001
+                note = f"附件列表请求失败：{type(e).__name__}"
                 continue
             if not r.ok:
-                self.last_attachment_note = f"附件列表 HTTP {r.status_code}"
+                note = f"附件列表 HTTP {r.status_code}"
                 continue
             items = self._parse_attachment_list(r)
             if items:
                 break
         if not items:
-            if not self.last_attachment_note:
-                self.last_attachment_note = "各候选接口都没有返回可解析的附件列表"
+            self.last_attachment_note = note or "附件列表通道无可用响应"
             return []
 
         from .chat_attachments import classify

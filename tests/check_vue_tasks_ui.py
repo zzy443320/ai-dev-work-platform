@@ -34,6 +34,7 @@ from playwright.sync_api import sync_playwright      # noqa: E402
 # 手搓的合法 PDF（与 tests/check_req_attachments.py 共用一份实现）：
 # 附件上传要覆盖「PDF 在上传时被抽成正文」这条路径，造一个空白 PDF 测不到。
 from check_req_attachments import make_pdf          # noqa: E402
+from temp_server import launch_chromium              # noqa: E402
 
 OK, BAD = [], []
 
@@ -127,14 +128,16 @@ PANES = {
 
 def run(base: str, *, errors: list, consoles: list) -> None:
     with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
+        browser = launch_chromium(p)
         page = browser.new_page(viewport={"width": 1600, "height": 1000})
         page.on("pageerror", lambda e: errors.append(f"pageerror: {e}"))
         # 运行时错误（如 ReferenceError）只出在 console 里，pageerror 抓不到
-        page.on("console", lambda m: consoles.append(f"console.{m.type}: {m.text}")
-                if m.type in ("error",) else None)
+        page.on("console", lambda m: consoles.append(f"console.{m.type}: {m.text} [{m.location.get('url', '')}]")
+                if m.type == 'error' and not m.location.get('url', '').endswith('/favicon.ico') else None)
         page.on("dialog", lambda d: d.accept())
-        page.goto(base + "/", wait_until="networkidle")
+        # `?view=classic`：`/` 的默认入口已是图谱工作台（Atlas），本文件断言的是
+        # 经典层的 #pane-* 结构。用例必须显式声明测哪一层，不能依赖默认值。
+        page.goto(base + "/?view=classic", wait_until="networkidle")
         page.wait_for_timeout(900)
 
         # ── 1. 三个页签的关键控件齐全 ──
@@ -205,6 +208,7 @@ def run(base: str, *, errors: list, consoles: list) -> None:
         # 以及「需要设计稿时仍把非视觉部分先落地」——只做分诊是这一版要修掉的毛病。
         page.evaluate("() => switchTab('req')")
         page.wait_for_timeout(300)
+        page.get_by_role('button', name='原文与附件', exact=True).click()
 
         # ── 4.5 需求文档附件：md / pdf 上传后当场解析、可核对、可移除 ──
         # 需求文档在真实工作里多半是文件而不是可粘贴的文字。这一节锁三件事：
@@ -283,12 +287,14 @@ def run(base: str, *, errors: list, consoles: list) -> None:
               page.eval_on_selector_all("#rq-stages .is-done", "els => els.length") == 4,
               str(page.eval_on_selector_all("#rq-stages .rq-stage-step",
                                             "els => els.map(e => e.dataset.stage + ':' + e.className)")))
+        page.get_by_role('button', name='实施', exact=True).click()
         check("改动清单里有可采纳文件",
               page.eval_on_selector_all("#rq-files .rq-file", "els => els.length") >= 1,
               page.inner_text("#rq-files")[:120])
         check("改动清单显示了真实路径",
               "src/api/order.ts" in page.inner_text("#rq-files"),
               page.inner_text("#rq-files")[:120])
+        page.get_by_role('button', name='验收', exact=True).click()
         check("自检结论已展示",
               "部分完成" in page.inner_text("#rq-check"), page.inner_text("#rq-check")[:120])
         check("「审阅改动并采纳」可点",

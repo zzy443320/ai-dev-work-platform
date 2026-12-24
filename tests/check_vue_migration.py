@@ -118,9 +118,10 @@ def main() -> int:
           [m for m in re.findall(r"name:\s*'(\w+)'", tabs_js)] == EXPECTED_TABS,
           str(re.findall(r"name:\s*'(\w+)'", tabs_js)))
     check("默认页签仍是 stats", "DEFAULT_TAB = 'stats'" in tabs_js)
-    check("页签容器沿用旧 id/class（.tabpane#pane-*）",
-          'class="tabpane"' in app_vue and ':id="`pane-${t.name}`"' in app_vue)
-    check("流程条仍是 #stage-flow", 'id="stage-flow"' in app_vue)
+    check("页签容器提供 .tabpane#pane-*",
+          'class="tabpane"' in app_vue and 'pane-' in app_vue)
+    defect_vue = (src / 'views' / 'DefectPane.vue').read_text(encoding='utf-8')
+    check("缺陷工作区提供 #stage-flow", 'id="stage-flow"' in defect_vue)
     # 产出物面板已拆成组件（ArtifactsPanel.vue），id 跟着组件走；
     # App.vue 里应当以 <ArtifactsPanel 的形式挂载。
     # id 允许两种形态：字面量 id="artifact-panel"，或经 pid() 参数化

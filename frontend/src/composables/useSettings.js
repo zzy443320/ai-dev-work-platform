@@ -40,6 +40,8 @@ const form = reactive({
   },
   playwright: { base_url: '', headless: true },
 })
+const savedForm = ref('')
+const configDirty = computed(() => !!savedForm.value && savedForm.value !== JSON.stringify(form))
 
 // ---- 表单：AI 部分（#aimodal 里那堆 cfg-ai-*） ----
 const ai = reactive({
@@ -160,6 +162,8 @@ async function loadSettings() {
     const pw = s.playwright || {}
     form.playwright.base_url = pw.base_url || ''
     form.playwright.headless = pw.headless !== false
+    gateDirty.value = false
+    savedForm.value = JSON.stringify(form)
   } catch (e) {
     toast(`配置加载失败: ${e}`, 'err')
   }
@@ -499,7 +503,7 @@ export function useSettings() {
   return {
     // 状态
     settings, form, ai, ph, aiKeyCleared, modelHint, modelSuggestList,
-    presets, authStyles, aiTest, testing, saving, repoHint, gateDirty,
+    presets, authStyles, aiTest, testing, saving, repoHint, gateDirty, configDirty,
     // 派生
     providerHint, endpointPh, modelsPathPh, contentPathPh, authHeaderNeeded,
     keyPlaceholder, gatePreviewHtml, aiSummaryHtml,

@@ -24,11 +24,12 @@ let streamDone = true           // 当前帧流是否已自然结束（done / �
 
 export function useLiveBrowser() {
   /** 开会话并接帧流。失败抛 ApiError（409 = 已有会话在跑）。 */
-  async function start(url) {
-    if (running.value) throw new Error('内嵌浏览器已在运行')
+  async function start(url, figmaDesign = false) {
+    if (running.value || starting.value) throw new Error('内嵌浏览器已在运行')
     starting.value = true
     try {
-      const r = await http.post('/api/live/start', { url })
+      const r = await http.post('/api/live/start', { url, figma_design: figmaDesign })
+      frameData.value = ''
       session.value = r.session
       running.value = true
       _consume()
@@ -40,9 +41,11 @@ export function useLiveBrowser() {
 
   /** 帧流断了自动重连（会话还在的话）。点「停止」后不再连。 */
   function _consume() {
-    abort = new AbortController()
+    const controller = new AbortController()
+    abort = controller
     streamDone = false
     sseConsume('/api/live/stream', {}, (evt) => {
+      if (abort !== controller) return
       if (evt.type === 'frame') {
         frameData.value = `data:image/jpeg;base64,${evt.jpeg}`
         frameSeq.value = evt.seq
@@ -55,23 +58,14 @@ export function useLiveBrowser() {
           session.value = evt.session
         }
       }
-    }, abort.signal).then(() => {
+    }, controller.signal).catch(() => {}).finally(() => {
+      if (abort !== controller) return
+      abort = null
       streamDone = true
       if (running.value && !reconnectTimer) {
         reconnectTimer = setTimeout(() => { reconnectTimer = 0; _consume() }, 800)
       }
-    }).catch(() => {
-      streamDone = true
-      if (running.value && !reconnectTimer) {
-        reconnectTimer = setTimeout(() => { reconnectTimer = 0; _consume() }, 1000)
-      }
     })
-  }
-
-  function _markStopped() {
-    running.value = false
-    session.value = session.value || {}
-    if (abort) abort.abort()
   }
 
   /** 输入转发：kind = move/down/up/click/wheel/key/type。坐标用前端画布坐标
@@ -110,9 +104,10 @@ export function useLiveBrowser() {
   async function refreshStatus() {
     try {
       const r = await http.get('/api/live/status')
+      if (starting.value) return false
       running.value = !!r.running
       session.value = r.session
-      if (r.running && !abort) _consume()
+      if (r.running && !abort && !reconnectTimer) _consume()
       return r.running
     } catch (_) {
       return false

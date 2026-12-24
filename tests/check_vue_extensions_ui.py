@@ -32,6 +32,7 @@ sys.path.insert(0, str(TESTS))
 sys.path.insert(0, str(ROOT))
 
 from playwright.sync_api import sync_playwright      # noqa: E402
+from temp_server import launch_chromium              # noqa: E402
 from ui_select import pick_select                    # noqa: E402
 
 OK, BAD = [], []
@@ -123,7 +124,7 @@ def hidden(page, sel: str) -> bool:
 
 def run(base: str, *, errors: list, consoles: list) -> None:
     with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
+        browser = launch_chromium(p)
         page = browser.new_page(viewport={"width": 1600, "height": 1000})
         page.on("pageerror", lambda e: errors.append(f"pageerror: {e}"))
         # 运行时错误（如 ReferenceError）只出在 console 里，pageerror 抓不到。
@@ -132,7 +133,9 @@ def run(base: str, *, errors: list, consoles: list) -> None:
         page.on("console", lambda m: consoles.append(f"console.{m.type}: {m.text}")
                 if m.type == "error" and "Failed to load resource" not in m.text else None)
         page.on("dialog", lambda d: d.accept())
-        page.goto(base + "/", wait_until="networkidle")
+        # `?view=classic`：`/` 的默认入口已是图谱工作台（Atlas），本文件断言的是
+        # 经典层的 #pane-* 结构。用例必须显式声明测哪一层，不能依赖默认值。
+        page.goto(base + "/?view=classic", wait_until="networkidle")
         page.wait_for_timeout(900)
 
         # ── 1. 切到扩展页签，两个 panel 与全部控件齐全 ──
@@ -208,6 +211,7 @@ def run(base: str, *, errors: list, consoles: list) -> None:
               page.inner_text("#skill-count").strip() == "0 启用 / 0", repr(page.inner_text("#skill-count")))
 
         # ── 4. MCP：stdio ↔ http 字段切换 + 表单内测试连接（失败路径） ──
+        page.get_by_role('button', name='MCP', exact=True).click()
         page.click("#btn-mcp-add")
         page.wait_for_timeout(250)
         check(f"新增 MCP 打开表单", not hidden(page, "#mcp-form"))
@@ -245,10 +249,11 @@ def run(base: str, *, errors: list, consoles: list) -> None:
               "demo-mcp" in page.inner_text("#mcp-list") and "stdio" in page.inner_text("#mcp-list"))
         check(f"MCP 角标 1 启用 / 1",
               page.inner_text("#mcp-count").strip() == "1 启用 / 1", repr(page.inner_text("#mcp-count")))
-        out_id = page.eval_on_selector(
-            "#mcp-list .mcp-test-out", "el => el.id")
-        check(f"卡片输出框 id=mcp-out-<id>", out_id.startswith("mcp-out-"), repr(out_id))
         page.click("#mcp-list .ext-card button:has-text('测试')")
+        output = page.locator('#ext-mcp-panel .mcp-test-out')
+        output.wait_for()
+        out_id = output.get_attribute('id')
+        check("选中的服务详情显示连接检查", bool(out_id and out_id.startswith('mcp-out-')), repr(out_id))
         try:
             page.wait_for_function(
                 f"() => (document.querySelector('#{out_id}')||{{textContent:''}}).textContent.includes('连接失败')",

@@ -38,6 +38,11 @@ def free_port() -> int:
         return s.getsockname()[1]
 
 
+def launch_chromium(playwright):
+    chrome = Path(os.environ.get('ProgramFiles', 'C:/Program Files')) / 'Google/Chrome/Application/chrome.exe'
+    return playwright.chromium.launch(executable_path=chrome if os.name == 'nt' and chrome.is_file() else None)
+
+
 class TempServer:
     def __init__(self, proc, base: str, root: Path, port: int):
         self.proc = proc

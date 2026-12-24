@@ -183,6 +183,11 @@ async def health():
         "ai_problems": ai_cfg.validate(),
         "ones_configured": bool(s["ones"]["base_url"] and s["ones"]["token"]
                                 and s["ones"]["project_uuid"]),
+        # 记录全维的配置面板要的几项：ONES 的地址/项目、AI 的识图模型
+        # （都是只读展示，不把 token 之类敏感字段带出去）
+        "ones_base_url": s["ones"].get("base_url", ""),
+        "ones_project": s["ones"].get("project_uuid", ""),
+        "ai_vision": (s.get("ai") or {}).get("vision_model", "") or "",
         "gate_level": level,
         "gate_commands": [c["cmd"] for c in detected],
         "current_branch": pre.get("current_branch", ""),

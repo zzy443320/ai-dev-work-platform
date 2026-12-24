@@ -42,6 +42,7 @@ const props = defineProps({
    * 搬进发起面板，六面板回到双栏战场，右侧不再有第三轨。
    */
   inline: { type: Boolean, default: false },
+  position: { type: String, default: 'end' },
 })
 
 // 三个插槽：
@@ -65,11 +66,12 @@ const rail = computed(() => !!mod.value && paramLayout(props.name) === 'rail')
       <template #actions><slot name="actions" /></template>
       <template #notes><slot name="notes" /></template>
     </ParamStrip>
-    <slot />
-    <ParamRail v-if="rail" :name="name" :model="model" :opt-label="optLabel">
+    <slot v-if="!rail || position !== 'start'" />
+    <ParamRail v-if="rail" :class="{ 'workspace-input-rail': position === 'start' }" :name="name" :model="model" :opt-label="optLabel">
       <template #actions><slot name="actions" /></template>
       <template #notes><slot name="notes" /></template>
     </ParamRail>
+    <slot v-if="rail && position === 'start'" />
   </template>
 
   <!-- 跑动中：同一格换成「本批配置」定格卡。位置、列宽都不变，
@@ -79,10 +81,11 @@ const rail = computed(() => !!mod.value && paramLayout(props.name) === 'rail')
                  :items="lockedItems" :note="lockedNote">
       <template #actions><slot name="actions" /></template>
     </ParamLocked>
-    <slot />
-    <ParamLocked v-if="rail" class="pcol" :title="mod.title"
+    <slot v-if="!rail || position !== 'start'" />
+    <ParamLocked v-if="rail" class="pcol" :class="{ 'workspace-input-rail': position === 'start' }" :title="mod.title"
                  :items="lockedItems" :note="lockedNote">
       <template #actions><slot name="actions" /></template>
     </ParamLocked>
+    <slot v-if="rail && position === 'start'" />
   </template>
 </template>

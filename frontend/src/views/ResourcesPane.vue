@@ -15,6 +15,7 @@
 // 的提示，并在保存前把「看起来像地址」的东西补成真地址。
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useResources } from '../composables/useResources.js'
+import WorkspaceViews from '../components/WorkspaceViews.vue'
 
 const {
   board, loading, error, savedLabel, counts, loaded,
@@ -23,6 +24,11 @@ const {
 } = useResources()
 
 const keyword = ref('')
+const groupFilter = ref('')
+const groupOptions = computed(() => [
+  { value: '', label: '所有分组' },
+  ...board.value.groups.map(({ id, label }) => ({ value: id, label })),
+])
 const copiedId = ref('')
 
 /** 空板时的建议分组：点一下就有分组，省掉「先想叫什么」这一步 */
@@ -36,10 +42,12 @@ function matchItem(it) {
 }
 
 function itemsOf(g) {
+  if ((g.label || '').toLowerCase().includes(k.value)) return g.items || []
   return (g.items || []).filter(matchItem)
 }
 
 function groupVisible(g) {
+  if (groupFilter.value && groupFilter.value !== g.id) return false
   if (!k.value) return true
   return (g.label || '').toLowerCase().includes(k.value) || (g.items || []).some(matchItem)
 }
@@ -82,6 +90,10 @@ function openAddItem(g) {
     label: '', url: '', note: '', err: '',
   })
 }
+function openAddLink() {
+  const group = board.value.groups.find((g) => g.id === groupFilter.value) || board.value.groups[0]
+  if (group) openAddItem(group)
+}
 function openEditItem(g, it) {
   Object.assign(itemDlg, {
     open: true, mode: 'edit', gid: g.id, iid: it.id,
@@ -109,7 +121,10 @@ function saveItem() {
     return
   }
   if (itemDlg.mode === 'add') {
+    if (!dlgGroup.value) { itemDlg.err = '请选择分组'; return }
     addItem(itemDlg.gid, { label, url, note })
+    if (groupFilter.value) groupFilter.value = itemDlg.gid
+    keyword.value = ''
   } else {
     const g = board.value.groups.find((x) => x.id === itemDlg.gid)
     const it = g && (g.items || []).find((x) => x.id === itemDlg.iid)
@@ -123,6 +138,7 @@ function onRemoveGroup(g) {
   const n = (g.items || []).length
   if (n && !window.confirm(`删除分组「${g.label}」？\n里面的 ${n} 条链接会一起删掉。`)) return
   removeGroup(g.id)
+  if (groupFilter.value === g.id) groupFilter.value = ''
   flush()
 }
 
@@ -182,8 +198,10 @@ onMounted(() => load())
         <el-button id="btn-res-add-group" size="small" type="primary" @click="openAddGroup()">
           ＋ 新增分组
         </el-button>
+        <el-button v-if="board.groups.length" size="small" @click="openAddLink">添加链接</el-button>
       </div>
     </div>
+    <WorkspaceViews v-if="board.groups.length" v-model="groupFilter" label="资源分组" :options="groupOptions" />
 
     <div class="res-meta">
       <span class="res-count-text">{{ counts.groups }} 个分组 · {{ counts.items }} 条链接</span>
@@ -288,8 +306,9 @@ onMounted(() => load())
       </template>
     </div>
 
-    <p v-if="keyword && !anyVisible" class="res-nomatch" id="res-nomatch">
-      没有匹配「{{ keyword }}」的链接。
+    <p v-if="(keyword || groupFilter) && !anyVisible" class="res-nomatch" id="res-nomatch">
+      当前筛选没有资源。
+      <el-button text @click="keyword = ''; groupFilter = ''">清除筛选</el-button>
     </p>
 
     <!-- ── 新增 / 重命名分组 ─────────────────────────────────────── -->
@@ -349,6 +368,12 @@ onMounted(() => load())
         </div>
       </template>
       <div class="res-form">
+        <label v-if="itemDlg.mode === 'add'" class="res-field">
+          <span class="res-field-label">分组</span>
+          <el-select v-model="itemDlg.gid" aria-label="链接分组">
+            <el-option v-for="group in board.groups" :key="group.id" :label="group.label" :value="group.id" />
+          </el-select>
+        </label>
         <label class="res-field">
           <span class="res-field-label">名称</span>
           <el-input id="res-item-label" v-model="itemDlg.label" size="large" maxlength="60"

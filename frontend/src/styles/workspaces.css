@@ -1,0 +1,152 @@
+.workspace-views {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 10px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.workspace-views button {
+  padding: 8px 10px;
+  background: transparent;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.workspace-views button:hover,
+.workspace-views button[aria-pressed="true"] {
+  color: var(--primary);
+  border-bottom-color: var(--primary);
+}
+.workspace-count { font: 11px var(--mono); margin-left: 4px; }
+.workspace-section { min-width: 0; }
+.workspace-section h3 { margin: 0 0 8px; font-size: 14px; }
+.workspace-columns { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 14px; align-items: start; }
+.workspace-card { min-width: 0; border: 1px solid var(--line); border-radius: 10px; padding: 13px; background: var(--surf2); }
+.workspace-status { margin-block: 8px; color: var(--muted); }
+.workspace-list { margin: 8px 0; padding-inline-start: 20px; }
+.workspace-list li + li { margin-top: 6px; }
+.workspace-files { display: grid; gap: 8px; }
+.workspace-files details { border: 1px solid var(--line); border-radius: 7px; padding: 9px; }
+.workspace-files summary { cursor: pointer; overflow-wrap: anywhere; }
+.workspace-files pre { margin-top: 9px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.workspace-table { max-width: 100%; overflow-x: auto; }
+.workspace-panel-stack { display: grid; gap: 12px; min-width: 0; }
+.workspace-pick {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 7px 9px;
+  background: var(--surf2);
+  color: var(--text);
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.workspace-pick:hover, .workspace-pick[aria-pressed="true"] {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+}
+
+.pulse-main :is(#pane-req, #pane-apidebug).active:has(> .workspace-input-rail) {
+  grid-template-columns: minmax(240px, .74fr) minmax(0, 1.26fr);
+  align-items: start;
+}
+.pulse-main :is(#pane-req, #pane-apidebug).active > .workspace-input-rail { grid-column: 1; grid-row: 1; }
+.pulse-main #pane-reqdev.active:has(> .workspace-input-rail) { grid-template-columns: minmax(0, 1fr); }
+.pulse-main #pane-reqdev.active > .workspace-input-rail { grid-column: 1; grid-row: 1; position: static; max-height: none; }
+#pane-reqdev .workspace-input-rail .prail-body { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 12px; }
+#pane-reqdev .workspace-input-rail :is(.prail-grp, .info-note) { grid-column: 1 / -1; }
+.pulse-main :is(#pane-req, #pane-apidebug).active > section:not(.workspace-input-rail) { align-self: start; }
+.pulse-main #pane-extensions.active { grid-template-columns: minmax(0,1fr); }
+
+.workspace-config { display: grid; grid-template-columns: minmax(155px, .34fr) minmax(0, 1.66fr); gap: 14px; align-items: start; }
+.workspace-config-nav { display: grid; gap: 7px; }
+.workspace-config-form { border: 1px solid var(--line); border-radius: 9px; padding: 13px; background: var(--surf2); }
+.workspace-config-form .settings-group { margin: 0; }
+.workspace-config .ck-card { min-height: 0; }
+
+#pane-defect.active {
+  grid-template-columns: minmax(220px, .65fr) minmax(0, 1.75fr);
+  grid-template-areas: 'hero hero' 'tower review' 'verdict review' 'repro repro' 'stats stats' 'kb kb';
+  align-items: start;
+}
+#pane-defect > .defect-hero { grid-area: hero; }
+#pane-defect > #proposal-panel { grid-area: tower; }
+#pane-defect > #inspector-panel { grid-area: review; }
+#pane-defect > #today-verdict { grid-area: verdict; }
+#pane-defect > #artifact-panel-repro { grid-area: repro; }
+#pane-defect > #stats-panel { grid-area: stats; }
+#pane-defect > #kb-panel { grid-area: kb; }
+#pane-defect .dh-body { grid-template-columns: minmax(0, 1fr); }
+#pane-defect .dh-params { border: 0; padding: 0; }
+#pane-defect .dh-note { margin: 4px 0 0; }
+.workspace-stage { display: grid; gap: 6px; padding: 6px 12px; }
+.workspace-stages { list-style: none; display: grid; grid-template-columns: repeat(5, minmax(0,1fr)); gap: 10px; margin: 0; padding: 0; }
+.workspace-stages li { border-top: 2px solid var(--line2); padding-top: 6px; color: var(--muted); }
+.workspace-stages .done { border-color: var(--ok); color: var(--ok); }
+.workspace-stages :is(.active, .running) { border-color: var(--primary); color: var(--primary); }
+.workspace-stages :is(.error, .fail) { border-color: var(--danger); color: var(--danger); }
+.workspace-inspector { display: grid; grid-template-columns: minmax(0, 1fr) minmax(190px, .57fr); align-items: start; gap: 12px; }
+.workspace-inspector :is(.insp-body,.insp-foot) { min-width: 0; }
+.workspace-inspector .insp-foot { border: 1px solid var(--line); border-radius: 9px; overflow-wrap: anywhere; }
+.workspace-inspector .insp-actrow { display: flex; flex-wrap: wrap; gap: 6px; }
+.workspace-inspector .insp-actrow .el-button { margin-left: 0; }
+
+#pane-team.active {
+  grid-template-columns: minmax(215px, .53fr) minmax(0, 1.47fr);
+  grid-template-areas: 'run run' 'history cockpit';
+  align-items: start;
+}
+#pane-team > #team-run-panel { grid-area: run; }
+#pane-team > #team-history-panel { grid-area: history; }
+#pane-team > #team-cockpit-panel { grid-area: cockpit; }
+#pane-team #team-history { grid-template-columns: minmax(0,1fr); }
+#pane-team #team-history [aria-pressed="true"] { border-color: var(--primary); background: var(--primary-soft); }
+@media (min-width: 1230px) {
+  #team-cockpit-panel {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(180px, .42fr);
+    grid-template-areas: 'head head' 'content roles' 'content signals';
+    grid-template-rows: auto auto 1fr;
+  }
+  #team-cockpit-panel > .ck-head { grid-area: head; }
+  #team-cockpit-panel > .ck-mid { grid-area: content; border-right: 1px solid var(--line); }
+  #team-cockpit-panel > .ck-board { grid-area: roles; }
+  #team-cockpit-panel > .ck-intervene { grid-area: signals; min-width: 0; }
+  #team-cockpit-panel .team-agents { grid-template-columns: minmax(0,1fr); }
+}
+
+.workspace-stat-toolbar { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+.workspace-stat-toolbar h1 { margin: 0 auto 0 0; }
+.workspace-stat-toolbar .workspace-views { margin-bottom: 0; }
+.workspace-stat-toolbar select { padding: 6px 8px; color: var(--text); background: var(--input-bg); border: 1px solid var(--line); border-radius: 6px; }
+.workspace-metrics { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 12px; }
+.workspace-metrics strong { display: block; font: 650 clamp(19px, 2.2vw, 30px)/1.5 var(--mono); overflow-wrap: anywhere; }
+.workspace-metrics small { color: var(--muted); }
+.workspace-stat-columns { grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); }
+.workspace-trend { display: flex; gap: clamp(1px, .5vw, 6px); align-items: end; height: 190px; border-bottom: 1px solid var(--line); }
+.workspace-trend > div { min-width: 0; flex: 1; border-radius: 3px 3px 0 0; background: linear-gradient(var(--primary), var(--primary-soft)); }
+.workspace-trend-ticks { display: flex; justify-content: space-between; padding-top: 7px; color: var(--muted); font: 11px var(--mono); }
+.workspace-usage-share { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 5px 8px; margin: 12px 0; overflow-wrap: anywhere; }
+.workspace-usage-share progress { grid-column: 1 / -1; width: 100%; height: 7px; accent-color: var(--primary); }
+.workspace-usage-totals { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 8px; }
+.workspace-usage-totals dd { margin-left: 0; }
+
+@media (max-width: 760px) {
+  .workspace-columns { grid-template-columns: minmax(0,1fr); }
+  .workspace-views { gap: 0 4px; }
+  .workspace-views button { padding-inline: 7px; }
+  .workspace-config, .workspace-inspector { grid-template-columns: minmax(0,1fr); }
+  .workspace-config-nav { display: flex; flex-wrap: wrap; }
+  .workspace-metrics { grid-template-columns: repeat(2, minmax(0,1fr)); }
+  .pulse-main :is(#pane-req, #pane-apidebug).active:has(> .workspace-input-rail),
+  .pulse-main #pane-team.active, .pulse-main #pane-defect.active { grid-template-columns: minmax(0,1fr); }
+  #pane-team.active { grid-template-areas: 'run' 'history' 'cockpit'; }
+  #pane-defect.active { grid-template-areas: 'hero' 'tower' 'review' 'verdict' 'repro' 'stats' 'kb'; }
+  .workspace-stages { gap: 5px; font-size: 11px; }
+  #pane-reqdev .workspace-input-rail .prail-body { grid-template-columns: minmax(0,1fr); }
+}

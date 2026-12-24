@@ -15,7 +15,7 @@
 import { ref } from 'vue'
 
 const MODE_KEY = 'fixer-theme'
-const STYLE_KEY = 'fixer-style'
+const STYLE_KEY = 'fixer-pulse-accent'
 
 /**
  * 可切换的风格。primary 是强调色，accent 用于渐变、图表第二条系列与选中态点缀。
@@ -26,6 +26,7 @@ const STYLE_KEY = 'fixer-style'
  * 强调色只出现在选中态 / 主按钮 / 进度三处，所以色本身要更干净、更不刺眼。
  */
 export const STYLES = [
+  { key: 'pulse', label: '脉冲橙', primary: '#ff8b57', accent: '#ffc684', onLight: '#a83e16' },
   // 驾驶舱主色：指挥蓝 + 松石青（onLight 仍是浅色主题下的可读主色）
   { key: 'indigo', label: '指挥蓝', primary: '#4cc3ff', accent: '#37d6c0', onLight: '#1f6fd0' },
   { key: 'blue', label: '海蓝', primary: '#4c8dff', accent: '#5ce1ff', onLight: '#1f5fd0' },
@@ -34,7 +35,7 @@ export const STYLES = [
   { key: 'rose', label: '玫瑰', primary: '#e0567a', accent: '#ff8aa3', onLight: '#c0384a' },
 ]
 
-export const DEFAULT_STYLE = 'indigo'
+export const DEFAULT_STYLE = 'pulse'
 
 /** Element Plus 暗色模式下，light-N 系列混的是这个暗底色（见其 dark/css-vars.css） */
 const DARK_MIX_BASE = '#141414'

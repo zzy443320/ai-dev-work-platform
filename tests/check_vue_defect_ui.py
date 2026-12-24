@@ -161,7 +161,9 @@ def run(base: str, dirs, *, errors: list) -> None:
         page = browser.new_page(viewport={"width": 1600, "height": 1000})
         page.on("pageerror", lambda e: errors.append(f"pageerror: {e}"))
         page.on("dialog", lambda d: d.accept())
-        page.goto(base + "/", wait_until="networkidle")
+        # `?view=classic`：`/` 的默认入口已是图谱工作台（Atlas），本文件断言的是
+        # 经典层的 #pane-* 结构。用例必须显式声明测哪一层，不能依赖默认值。
+        page.goto(base + "/?view=classic", wait_until="networkidle")
         page.wait_for_timeout(900)
         # 后段（分页 / 知识库）要在「删掉运行产物」之后仍有确定数据，
         # 这里先包一层 fetch：显式打开 `__propListStub` 后由内存列表供应提案，

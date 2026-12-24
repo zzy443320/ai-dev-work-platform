@@ -9,10 +9,11 @@
 // 状态全部来自 useProposalModal 这个模块级单例 —— 与弹窗共用同一份 detail/sections/
 // actions/note，所以「在检视器里采纳」和「在弹窗里采纳」走的是同一个 decide()，
 // 不存在两套判定逻辑。放大成弹窗只是把 visible 打开，不会重新拉一次后端。
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useProposalModal } from '../composables/useProposalModal.js'
 import { relTime } from '../utils/format.js'
 import { agentLabel, agentTone, proposalTitle, statusBadge } from '../utils/labels.js'
+import WorkspaceViews from './WorkspaceViews.vue'
 
 const props = defineProps({
   /** 队列里选中的那一行摘要（标题 / 分类 / +/- 行数都从它读，见下方注释） */
@@ -77,6 +78,17 @@ const SECS = [
   { key: 'console', id: 'is-console', label: '控制台' },
 ]
 const shown = computed(() => SECS.filter((s) => (sections.value || {})[s.key]))
+const view = ref('issue')
+const views = [
+  { value: 'issue', label: '工单与根因', keys: ['analysis'] },
+  { value: 'patch', label: '修复差异', keys: ['diff', 'blocks'] },
+  { value: 'trace', label: '执行轨迹', keys: ['agent', 'console'] },
+]
+const currentSections = computed(() => shown.value.filter((section) =>
+  views.find((option) => option.value === view.value)?.keys.includes(section.key)))
+const evidence = computed(() => shown.value.filter(({ key }) => ['gate', 'issues', 'shots'].includes(key)))
+const canDecide = computed(() => !loading.value && !loadError.value && detail.value?.id === pinnedId.value)
+watch(pinnedId, () => { view.value = 'issue' })
 </script>
 
 <template>
@@ -115,7 +127,7 @@ const shown = computed(() => SECS.filter((s) => (sections.value || {})[s.key]))
         </div>
         <div class="ih-acts">
           <el-button size="small" text class="ih-expand" id="btn-inspect-expand"
-                     title="放大为弹窗（含决策备注、一键返工、后端交接）" @click="emit('expand')">
+                     title="打开完整提案" :disabled="loading" @click="emit('expand', pinnedId)">
             <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor"
                  stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7" />
@@ -135,6 +147,7 @@ const shown = computed(() => SECS.filter((s) => (sections.value || {})[s.key]))
       </div>
 
       <!-- ── 体：分区就地展开 ── -->
+      <div class="workspace-inspector">
       <div class="insp-body" id="inspector-body">
         <div class="block-banner" id="is-preflight" :class="{ hidden: !preflight }" v-html="preflight" />
         <div class="pm-error" id="is-error" :class="{ hidden: !pendingError }">
@@ -143,15 +156,20 @@ const shown = computed(() => SECS.filter((s) => (sections.value || {})[s.key]))
         <div class="insp-loading" :class="{ hidden: !loading }">加载中…</div>
         <div class="pm-error" :class="{ hidden: !loadError }">详情加载失败：{{ loadError }}</div>
 
-        <section v-for="s in shown" :key="s.id" :id="s.id" class="pm-sec insp-sec"
+        <WorkspaceViews v-model="view" label="提案详情" :options="views" />
+        <section v-for="s in currentSections" :key="s.id" :id="s.id" class="pm-sec insp-sec"
                  v-html="sections[s.key]" />
-        <div v-if="!shown.length && !loading && !loadError" class="empty">
-          这份提案没有可展示的分区内容。
+        <div v-if="!currentSections.length && !loading && !loadError" class="empty">
+          这份提案暂无此类内容。
         </div>
       </div>
 
       <!-- ── 脚：主操作常驻（备注与返工在「放大」里）── -->
-      <footer class="insp-foot">
+      <aside v-if="canDecide" class="insp-foot" aria-label="验证与人工决策">
+        <h3>验证与决策</h3>
+        <section v-for="s in evidence" :key="s.id" :id="s.id" class="pm-sec insp-sec"
+                 v-html="sections[s.key]" />
+        <p v-if="!evidence.length" class="workspace-status">暂无验证记录。</p>
         <label class="force-line" id="is-force-line" :class="{ hidden: actions.forceLine.hidden }">
           <el-checkbox id="is-force-confirm" v-model="forceConfirm" />
           <span>我已知悉风险：验收闸门未通过，仍要把这份补丁写进工作区</span>
@@ -177,7 +195,8 @@ const shown = computed(() => SECS.filter((s) => (sections.value || {})[s.key]))
                      :disabled="decideBusy || actions.undo.disabled" :title="actions.undo.title"
                      @click="onUndo()">撤销采纳</el-button>
         </div>
-      </footer>
+      </aside>
+      </div>
     </template>
   </section>
 </template>

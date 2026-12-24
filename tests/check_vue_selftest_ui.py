@@ -39,11 +39,13 @@ def check(name, cond, detail=""):
 def main() -> int:
     with TS.serve() as srv:
         with sync_playwright() as p:
-            browser = p.chromium.launch()
+            browser = TS.launch_chromium(p)
             page = browser.new_page(viewport={"width": 1600, "height": 1000})
             page_errors = []
             page.on("pageerror", lambda e: page_errors.append(str(e)))
-            page.goto(srv.base + "/", wait_until="networkidle")
+            # `?view=classic`：`/` 的默认入口已是图谱工作台（Atlas），本文件断言的是
+            # 经典层的 #pane-* 结构。用例必须显式声明测哪一层，不能依赖默认值。
+            page.goto(srv.base + "/?view=classic", wait_until="networkidle")
             # 页签头在两种布局里都被 CSS 藏了，只能等「挂载」不能等「可见」
             page.wait_for_selector("#tabs .el-tabs__item", state="attached")
             page.evaluate("() => window.switchTab('selftest')")

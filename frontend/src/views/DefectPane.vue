@@ -1,28 +1,16 @@
 <script setup>
-// 缺陷修复页签（#pane-defect）。旧版 index.html:235-351 的骨架 +
-// app.js 里 run/probe/proposals/stats/kb 五段逻辑的等价迁移。
-//
-// 这个页签有四个面板（顺序与 id 都是既有用例锁定的，见 check_panel_fold.py）：
-//   #run-panel      运行流水线（表单 + 日志）
-//   #proposal-panel 待审批提案（筛选 + 分页）
-//   #stats-panel    分类统计
-//   #kb-panel       知识库（模式 / 缺陷卡双层视图）
-//
-// 与问答页签一样**必须解构 useDefect()**：`<script setup>` 只对顶层绑定做模板
-// 自动解包，写 `const d = useDefect()` 再在模板里用 `d.mineOnly` 会拿到 ref 对象。
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { ArrowDown, CaretRight, Refresh, Search } from '@element-plus/icons-vue'
 import { useDefect, PROP_PAGE_SIZE } from '../composables/useDefect.js'
 import { useArtifacts } from '../composables/useArtifacts.js'
 import { useFold } from '../composables/useFold.js'
 import { useRunLease } from '../composables/useRunLease.js'
 import { useRunModal } from '../composables/useRunModal.js'
-// 检视器与弹窗共用一份详情状态（见 useProposalModal 顶部注释）。这里只取
-// 「选中 / 放大」两个动作，判定逻辑一律留在 composable 里，不在页签内复制一套。
 import { useProposalModal } from '../composables/useProposalModal.js'
 import { useSettings } from '../composables/useSettings.js'
 import { useParamModel } from '../composables/useParamModel.js'
 import { api } from '../api/client.js'
-import StageRing from '../components/StageRing.vue'
+import { STAGES } from '../components/tabs.js'
 import ParamStrip from '../components/ParamStrip.vue'
 import ParamLocked from '../components/ParamLocked.vue'
 import RunLog from '../components/RunLog.vue'
@@ -30,6 +18,7 @@ import RunLeaseBar from '../components/RunLeaseBar.vue'
 import ArtifactsPanel from '../components/ArtifactsPanel.vue'
 import ProposalCard from '../components/ProposalCard.vue'
 import ProposalPager from '../components/ProposalPager.vue'
+import ProposalInspector from '../components/ProposalInspector.vue'
 import KbCard from '../components/KbCard.vue'
 
 const {
@@ -52,21 +41,16 @@ const {
 
 const { isCollapsed, toggleFold } = useFold()
 const { openRunModal } = useRunModal()
-const { pinnedId, selectInline } = useProposalModal()
-// 护盾 chip 读闸门配置的降级态（form 是模块级单例，App 启动时已 loadSettings）。
+const { pinnedId, selectInline, unpin } = useProposalModal()
+const selectedProposal = computed(() => proposals.value.find((item) => item.id === pinnedId.value))
+const reviewEl = ref(null)
+watch(pinnedId, async (id) => {
+  const selectedCard = reviewEl.value?.querySelector('.pcard.is-sel')
+  await nextTick()
+  if (id) reviewEl.value?.querySelector('#inspector-panel')?.focus()
+  else selectedCard?.focus()
+})
 const { form: settingsForm } = useSettings()
-
-/**
- * 点队列卡片 = 直接开提案弹窗（2026-10-15 改版）。
- *
- * 原先是「点行 → 钉到右侧检视器 → 再点放大才进弹窗」两步，右侧一整列还常是空态。
- * 弹窗里 diff / 采纳 / 拒绝 / 返工 / 后端交接全都有，检视器没有独占能力，
- * 所以直接开弹窗，检视器整列删除，队列那一步高亮照样留着（一眼看出在审哪一份）。
- */
-function onPickRow(id) {
-  selectInline(id)
-  emit('open-proposal', id)
-}
 
 // 服务端占用（可能是外部脚本 / 别的标签页 / 刷新前留下的线程）。本地 `running`
 // 只知道自己这个标签页发起的运行，两者取并集才是「现在能不能点运行」。
@@ -84,7 +68,6 @@ const { openArtifact, loadArtifacts } = useArtifacts()
  */
 const params = useParamModel({ mineOnly, skipVerify, limit, defectId })
 
-/** 本批配置定格（理由见 ParamLocked 文件头）：点运行的那一刻抓快照，跑动中只读展示 */
 const batch = ref([])
 function snapshotBatch() {
   batch.value = [
@@ -105,15 +88,6 @@ async function onStart(kind) {
   // 跑完再拉一次复现用例：新产生的 repro 产出物要立刻出现在面板里，
   // 不能等用户切页签（App.vue 的按需加载不含 defect）
   if (kind === 'run') await loadArtifacts('repro')
-}
-
-/**
- * 放大查看当前「运行结果」日志（旧版 `openRunModal()`：把 #run-log 的 innerHTML
- * 搬进 #runmodal-body）。日志区折叠时按钮仍要点得到，所以直接读 DOM 而不是状态。
- */
-function openDefectRunModal() {
-  const el = document.getElementById('run-log')
-  openRunModal('运行结果', el ? el.innerHTML : '')
 }
 
 const emit = defineEmits(['open-proposal', 'open-kb-card', 'open-kb-pattern',
@@ -162,7 +136,7 @@ const badgeAlert = computed(() => openCount.value > 0)
 /** 名牌标题：defect 事件写入的当前工单；没有就如实说等待/待运行 */
 const missionTitle = computed(() => {
   const t = currentTarget.value
-  if (!t) return running.value ? '已启动 · 等待第一张工单…' : '待运行 · 本轮目标会显示在这里'
+  if (!t) return running.value ? '等待第一张工单…' : '尚未运行'
   return t.title || t.id || '（无标题工单）'
 })
 const doneCount = computed(() => stageStates.value.filter((s) => s === 'done').length)
@@ -186,16 +160,19 @@ watch(running, (on) => {
 }, { immediate: true })
 onBeforeUnmount(stopTick)
 
-/** 今日裁决：proposals 全量按状态聚合（pageSlice 只是当前页，不能拿它数） */
 const verdict = computed(() => {
-  const v = { applied: 0, rejected: 0, pending: 0 }
+  const v = { applied: 0, rejected: 0 }
   for (const p of proposals.value) {
     if (p.status === 'applied') v.applied++
     else if (p.status === 'rejected') v.rejected++
-    else if (p.status === 'pending' || p.status === 'gate_failed') v.pending++
   }
   return v
 })
+
+function toggleProposals() {
+  if (!isCollapsed('proposal-panel')) unpin()
+  toggleFold('proposal-panel')
+}
 
 onMounted(async () => {
   // 占用先读一次：进页面就该立刻知道「有人在跑」，不等 3 秒轮询的下一拍
@@ -246,13 +223,11 @@ onMounted(async () => {
          参数与「运行」必须同处一块 —— 之前参数在下方折叠面板里、按钮在页面最顶上，
          填完参数要往上找按钮；控制台也没跟操作在一张卡里，点完运行得往下滚。 -->
     <div class="dh-body">
-      <div class="dh-stage">
-        <div class="dh-nums">
-          <div class="nu"><div class="v mono">{{ doneCount }}<em>/5</em></div><div class="l">阶段完成</div></div>
-          <div class="nu"><div class="v mono">{{ openCount }}</div><div class="l">待审提案</div></div>
-        </div>
-        <StageRing :states="stageStates" :running="running" :size="260" />
-        <div class="dh-stagelist"><slot name="stage-flow" /></div>
+      <div class="workspace-stage">
+        <ol id="stage-flow" class="workspace-stages" aria-label="缺陷修复阶段">
+          <li v-for="(stage, index) in STAGES" :key="stage.label" :class="stageStates[index]">{{ stage.label }}</li>
+        </ol>
+        <span class="muted mono">{{ doneCount }}/{{ STAGES.length }} 阶段完成 · {{ openCount }} 份待审</span>
       </div>
 
       <div class="dh-params">
@@ -313,6 +288,8 @@ onMounted(async () => {
       <span class="dh-chip">复现用例 · 沙箱先跑红再修绿，挂在本页下方待你采纳</span>
     </div>
   </section>
+
+  <ProposalInspector :proposal="selectedProposal" @expand="(id) => emit('open-proposal', id)" />
 
   <section class="panel collapsible" id="proposal-panel"
            :class="{ collapsed: isCollapsed('proposal-panel') }">
@@ -378,7 +355,7 @@ onMounted(async () => {
        提案补丁不支持新建文件，所以它单独挂在这里，点采纳才会进仓库。
        面板自己就是 <section class="panel">，不要再套一层（同 id 结构会串，
        且 check_panel_fold 量的是各面板的 top）。 -->
-  <ArtifactsPanel label="复现用例" :visible="true" id-suffix="repro"
+  <ArtifactsPanel label="复现用例" kind="repro" :visible="true" id-suffix="repro"
                   empty-hint="还没有复现用例。运行流水线后，模型若写出了能先把缺陷跑红的用例，会挂在这里等你采纳。"
                   @open="openArtifact" />
 

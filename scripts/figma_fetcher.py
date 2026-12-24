@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 from typing import Dict, List, Optional, Tuple
+from urllib.parse import urlsplit
 
 import requests
 
@@ -37,6 +38,14 @@ def parse_figma_url(url: str) -> Tuple[str, str]:
     if mn:
         node_id = mn.group(1).replace("-", ":")
     return file_key, node_id
+
+
+def figma_design_key(url: str) -> str:
+    parsed = urlsplit(url)
+    if (parsed.scheme != "https" or parsed.netloc.lower() not in ("figma.com", "www.figma.com")
+            or not parsed.path.startswith(("/design/", "/file/"))):
+        raise FigmaError("自动取稿需要 figma.com 的 HTTPS 设计稿链接（/design/ 或 /file/）。")
+    return parse_figma_url(url)[0]
 
 
 class FigmaClient:
@@ -90,7 +99,8 @@ class FigmaClient:
             name = data.get("name", file_key)
 
         lines: List[str] = []
-        count = _flatten(node, lines, 0)
+        nodes = []
+        count = _flatten(node, lines, 0, nodes)
         return {
             "file_key": file_key,
             "file_name": data.get("name", ""),
@@ -98,6 +108,7 @@ class FigmaClient:
             "node_name": name,
             "tree": "\n".join(lines[:400]),
             "node_count": count,
+            "nodes": nodes,
             "last_modified": data.get("lastModified", ""),
             "truncated": len(lines) > 400,
         }
@@ -105,7 +116,7 @@ class FigmaClient:
 
 _INDENT = "  "
 
-def _flatten(node: Dict, lines: List[str], depth: int) -> int:
+def _flatten(node: Dict, lines: List[str], depth: int, nodes: Optional[List[Dict]] = None) -> int:
     """Depth-limited structural walk producing an AI-readable text tree."""
     if not isinstance(node, dict) or len(lines) > 420:
         return 0
@@ -136,11 +147,21 @@ def _flatten(node: Dict, lines: List[str], depth: int) -> int:
             label += f" 文本:“{chars}”"
     if depth <= 10:
         lines.append(f"{_INDENT * depth}{label}")
+        if nodes is not None and len(nodes) < 64:
+            attributes = {
+                key: node[key] for key in ("layoutMode", "itemSpacing", "cornerRadius",
+                                           "paddingTop", "paddingRight", "paddingBottom", "paddingLeft")
+                if isinstance(node.get(key), (str, int, float))
+            }
+            nodes.append({
+                "id": node.get("id") or str(len(nodes)), "type": ntype, "name": name or ntype,
+                "depth": depth, "label": label, "bounds": box, "attributes": attributes,
+            })
     count = 1
     if depth >= 10:
         return count
     for child in node.get("children") or []:
-        count += _flatten(child, lines, depth + 1)
+        count += _flatten(child, lines, depth + 1, nodes)
     return count
 
 

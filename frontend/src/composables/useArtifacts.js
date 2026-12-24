@@ -13,7 +13,7 @@
 // 与旧版的一处刻意差异：aDecide 成功/失败后旧版重开详情弹窗并把「决策备注」
 // 回填进输入框（因为 innerHTML 重渲染会把输入清掉）；Vue 里 note 是响应式状态，
 // 详情重新拉取不会动它，天然保住。
-import { computed, ref } from 'vue'
+import { computed, reactive, ref } from 'vue'
 import { api } from '../api/client.js'
 import { useToast } from './useToast.js'
 import { useHealth } from './useHealth.js'
@@ -26,28 +26,37 @@ const { loadHealth } = useHealth()
 
 // ------------------------------------------------------------- 模块级状态
 // 列表
-const items = ref([])
-const error = ref('')
 /** 当前列表对应哪个任务类型（reqdev/apidebug/codetest/chat/team） */
 const type = ref('')
+const lists = reactive(new Map())
+const requests = new Map()
+const items = computed(() => lists.get(type.value)?.items || [])
+const error = computed(() => lists.get(type.value)?.error || '')
 
 /** 排序：状态权重优先，同权重按时间倒序。旧版 app.js:2036 */
-const sorted = computed(() =>
-  items.value.slice().sort((a, b) =>
+function sortArtifacts(items) {
+  return items.slice().sort((a, b) =>
     (ARTIFACT_STATUS_ORDER.indexOf(a.status) + 1 || 99)
       - (ARTIFACT_STATUS_ORDER.indexOf(b.status) + 1 || 99)
     || String(b.updated || b.created || '').localeCompare(String(a.updated || a.created || '')))
-)
+}
+const sorted = computed(() => sortArtifacts(items.value))
 
 /** 面板角标。旧版 setArtifactBadge */
-const badge = computed(() => {
-  const open = items.value.filter((a) => a.status === 'pending' || a.status === 'apply_failed').length
+function formatBadge(items) {
+  const open = items.filter((a) => a.status === 'pending' || a.status === 'apply_failed').length
   return {
-    text: `${open} 待采纳 / ${items.value.length} 条`,
+    text: `${open} 待采纳 / ${items.length} 条`,
     alert: open > 0,
-    hidden: items.value.length === 0,
+    hidden: items.length === 0,
   }
-})
+}
+const badge = computed(() => formatBadge(items.value))
+
+function listFor(kind) {
+  const { items: rows = [], error: message = '' } = lists.get(kind || type.value) || {}
+  return { sorted: sortArtifacts(rows), error: message, badge: formatBadge(rows) }
+}
 
 // 详情弹窗
 const modalVisible = ref(false)
@@ -160,11 +169,13 @@ async function loadArtifacts(kind) {
   const t = kind || type.value
   if (!t) return
   type.value = t
+  const request = Symbol(t)
+  requests.set(t, request)
   try {
-    items.value = (await api.artifacts(t)) || []
-    error.value = ''
+    const rows = (await api.artifacts(t)) || []
+    if (requests.get(t) === request) lists.set(t, { items: rows, error: '' })
   } catch (e) {
-    error.value = e && e.message ? e.message : String(e)
+    if (requests.get(t) === request) lists.set(t, { items: lists.get(t)?.items || [], error: e?.message || String(e) })
   }
 }
 
@@ -219,7 +230,7 @@ async function decide(action, payload) {
   } finally {
     deciding.value = false
   }
-  await Promise.all([loadArtifacts(), loadHealth()])
+  await Promise.all([loadArtifacts(a.type), loadHealth()])
   if (modalVisible.value) {
     if (!ok) pendingError.value = msg
     // 重开详情刷新状态（note/forceConfirm 是响应式状态，不会被清掉）
@@ -260,7 +271,7 @@ function timeText(a) {
 export function useArtifacts() {
   return {
     // 列表
-    items, error, type, sorted, badge, loadArtifacts, timeText,
+    items, error, type, sorted, badge, listFor, loadArtifacts, timeText,
     // 详情
     modalVisible, detail, diffData, fileFullView, pendingError,
     note, forceConfirm, deciding, fileViews, actions,

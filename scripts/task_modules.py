@@ -46,7 +46,7 @@ class TaskError(Exception):
 # ----------------------------------------------------------------- run entry
 def run_task(kind: str, ai, ctx: Dict, skills_text: str = "",
              tool_specs: Optional[List[Dict]] = None,
-             tool_executor=None, progress=None) -> Dict:
+             tool_executor=None, progress=None, on_delta=None) -> Dict:
     """kind ∈ {req, reqdev, apidebug, codetest}; `ai` is an AIModel instance.
 
     skills_text: 团队技能/规范文本，追加到 system prompt（扩展能力-技能）。
@@ -56,7 +56,7 @@ def run_task(kind: str, ai, ctx: Dict, skills_text: str = "",
     if kind == "req":
         return run_req(ai, ctx, skills_text, tool_specs, tool_executor, progress=progress)
     if kind == "reqdev":
-        return run_reqdev(ai, ctx, skills_text, tool_specs, tool_executor)
+        return run_reqdev(ai, ctx, skills_text, tool_specs, tool_executor, on_delta=on_delta)
     if kind == "apidebug":
         return run_apidebug(ai, ctx, skills_text, tool_specs, tool_executor)
     if kind == "codetest":
@@ -83,7 +83,7 @@ MAX_ACTIONS_PER_REPLY = 3
 def _complete_with_tools(ai, system: str, prompt: str,
                          tool_specs: Optional[List[Dict]],
                          tool_executor, max_rounds: int = 4,
-                         require_files: bool = True) -> Dict:
+                         require_files: bool = True, on_delta=None) -> Dict:
     """Multi-round loop: model may call MCP tools before producing the final
     task JSON. Without tools this degrades to a single ai.complete.
 
@@ -100,6 +100,8 @@ def _complete_with_tools(ai, system: str, prompt: str,
     # content 字段可能整个缺失（finish_reason=length）；统一留足余量。
     budget = 16000
     if not tool_specs or tool_executor is None:
+        if on_delta is not None:
+            return ai.complete(prompt, system, max_tokens=budget, on_delta=on_delta)
         return ai.complete(prompt, system, max_tokens=budget)
 
     tool_block = "## 可用 MCP 工具\n" + json.dumps(
@@ -109,6 +111,7 @@ def _complete_with_tools(ai, system: str, prompt: str,
     rules = TOOL_LOOP_RULES.replace("<<max_rounds>>", str(max_rounds))
     known_tools = {t["name"] for t in tool_specs}
     history: List[str] = []
+    stream = {"on_delta": on_delta} if on_delta is not None else {}
     for _ in range(max_rounds):
         convo = prompt + "\n\n" + tool_block + rules
         if history:
@@ -119,6 +122,8 @@ def _complete_with_tools(ai, system: str, prompt: str,
         def _capture(kind: str, text: str) -> None:
             if kind == "content":
                 raw_parts.append(text)
+                if on_delta is not None:
+                    on_delta(kind, text)
 
         res = ai.complete(convo, system, max_tokens=budget, on_delta=_capture)
         if res.get("error") and not res.get("files"):
@@ -153,17 +158,21 @@ def _complete_with_tools(ai, system: str, prompt: str,
                 }, ensure_ascii=False))
                 executed += 1
             if calls:
+                if on_delta is not None:
+                    on_delta("reset", "")
                 continue
         # 没有 action 字段 = 最终答案
         res.pop("action", None)
         if require_files and not res.get("files"):
             # 模型只给了文字说明：给一次补全机会
+            if on_delta is not None:
+                on_delta("reset", "")
             retry = ai.complete(
                 convo + ("\n\n## 历史工具调用记录\n" + "\n".join(history) if history else "")
                 + "\n\n## 上一次输出缺少 files 字段\n"
                 "请重新输出最终 JSON：files 必须存在，且每项包含 path/description/"
                 "content（content 为可直接写入磁盘的完整文件内容）。",
-                system, max_tokens=budget)
+                system, max_tokens=budget, **stream)
             retry.pop("action", None)
             if retry.get("files"):
                 return retry
@@ -173,7 +182,7 @@ def _complete_with_tools(ai, system: str, prompt: str,
         prompt + "\n\n" + tool_block
         + "\n\n## 历史工具调用记录\n" + "\n".join(history)
         + "\n\n## 最后要求\n不要再调用任何工具，立即输出任务要求的最终 JSON。",
-        system, max_tokens=budget)
+        system, max_tokens=budget, **stream)
     final.pop("action", None)
     return final
 
@@ -1132,12 +1141,16 @@ _REQDEV_SYSTEM = (
     '"description": "这个文件做什么", "content": "完整文件内容"}], '
     '"checklist": ["联调/自检清单条目", ...]}\n'
     "files 里每个 content 必须是可直接写入磁盘的完整文件内容，不要用省略号。"
+    "在可预览的 Web 栈中，优先输出可独立渲染的组件，数据未接通时可由本地数据驱动。"
+    "用 preview_entry 字段标明有默认导出、能在没有外部 Props 和后端的情况下运行的预览组件，"
+    "依赖文件也放进 files。"
+    "Vue 3 和 React 的预览支持项目相对导入、普通 CSS 与框架运行时。"
     "最多 8 个文件。只输出 JSON。"
 )
 
 
 def run_reqdev(ai, ctx: Dict, skills_text: str = "",
-               tool_specs: Optional[List[Dict]] = None, tool_executor=None) -> Dict:
+               tool_specs: Optional[List[Dict]] = None, tool_executor=None, on_delta=None) -> Dict:
     design = (ctx.get("design") or "").strip()
     if not design and not (ctx.get("requirement") or "").strip():
         raise TaskError("请先拉取设计稿或填写需求描述")
@@ -1156,7 +1169,7 @@ def run_reqdev(ai, ctx: Dict, skills_text: str = "",
         "1. 组件拆分合理，状态与 Props 设计清晰；2. 样式按设计稿的间距/颜色/字号实现；"
         "3. 附带 checklist（联调点、边界情况、需要后端确认的点）。只输出 JSON。")
     result = _complete_with_tools(ai, _with_skills(_REQDEV_SYSTEM, skills_text),
-                                  "\n\n".join(prompt_parts), tool_specs, tool_executor)
+                                  "\n\n".join(prompt_parts), tool_specs, tool_executor, on_delta=on_delta)
     return _normalize(result, ai, "reqdev")
 
 
@@ -1255,6 +1268,10 @@ def _normalize(result: Dict, ai, kind: str) -> Dict:
         "impacts": [],
     }
     out["files"] = _files(result.get("files"))
+    if kind == "reqdev":
+        entry = _safe_rel(result.get("preview_entry"))
+        if entry in {file["path"] for file in out["files"]}:
+            out["preview_entry"] = entry
     if not out["error"] and not out["files"] and kind != "req":
         # 需求开发的正常结论可能就是「不用改代码，只要设计稿」——不能当成失败
         out["error"] = "模型没有输出任何文件内容，只有文字说明（见摘要），可重试或换模型"

@@ -52,7 +52,10 @@ def main() -> int:
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
         page = browser.new_page(viewport={"width": 1440, "height": 900})
-        page.goto("http://127.0.0.1:8765/", wait_until="networkidle")
+        # `?view=classic` 是本轮图谱工作台带来的显式分层入口：默认视图已是
+        # 图谱（/ 打开是图谱），而本文件断言的是经典层的面板布局。
+        # 用例必须自己声明测的是哪一层，不能依赖「默认值恰好没变」。
+        page.goto("http://127.0.0.1:8765/?view=classic", wait_until="networkidle")
         page.evaluate("() => localStorage.removeItem('panel-fold-state')")
         page.reload(wait_until="networkidle")
         # 页面默认落在第一个页签（统计面板），本用例断言的是缺陷修复页，显式切换。

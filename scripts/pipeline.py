@@ -28,6 +28,7 @@ from .proposal import (
     ProposalStore,
 )
 from .repo_paths import UnsafePath, resolve_in_repo
+from .ticket_vision import TicketVision, terms_text
 from .verifier import ScreenshotVerifier
 
 # 采纳防并发（模块级：web 层每次请求都 _fresh_pipeline() 新建实例，
@@ -93,6 +94,8 @@ class AIDefectFixerPipeline:
 
         ai_cfg = dict(config.get("ai", {}) or {})
         self.ai = AIModel(ai_cfg)
+        # 工单截图识图：定位阶段唯一的「视觉证据」入口。没有视觉模型就静默关。
+        self.vision = TicketVision(ai_cfg, self.ai)
 
         repo_cfg = config.get("repo", {})
         self.repo_path = repo_cfg.get("path") or ""
@@ -409,18 +412,60 @@ class AIDefectFixerPipeline:
         try:
             if defect_id:
                 detail = self.ones.fetch_defect_detail(defect_id)
-                return [detail], "ones"
+                return [self._enrich_ones_defect(detail)], "ones"
             return self.ones.fetch_defects(limit=limit, days=0,
                                            mine_only=mine_only), "ones"
         except Exception as e:
             print(f"[ONES] !! fetch failed: {e} — 不回退到示例数据，本次返回 0 条。")
             return [], "error"
 
+    def _enrich_ones_defect(self, defect: Dict) -> Dict:
+        """给 ONES 工单补上「详情富文本 + 评论区」（幂等）。
+
+        为什么必须在定位**之前**做：定位只吃文本，而评论区的补充说明
+        （环境地址、已排查过什么、同事贴的现象截图）往往才是真正的定位
+        线索；截图引用也靠 `desc_rich` 才抽得到。失败只打印不招错——
+        取数不全是常态，不能因为评论拉不到就不修工单。
+        """
+        if defect.get("_enriched"):
+            return defect
+        if not getattr(self.ones, "base_url", ""):
+            return defect
+        if not (defect.get("id") or defect.get("number")):
+            defect["_enriched"] = True
+            return defect
+        try:
+            self.ones.enrich_defect(defect)
+            n_c = len(defect.get("comments") or [])
+            n_i = int(defect.get("image_ref_count") or 0)
+            print(f"  [ONES] 详情/评论已补全：评论 {n_c} 条、图片引用 {n_i} 张"
+                  f"（{getattr(self.ones, 'last_comments_note', '')}）")
+            # 截图必须在这里就拉好：定位要用它的识图文字，而定位在 repair 之前。
+            # 拿到的元数据/载荷挂着复用，避免 _page_evidence 再拉一遍。
+            metas, payloads = self._defect_images(defect)
+            if metas:
+                defect["ticket_images_meta"] = metas
+                defect["_ticket_payloads"] = payloads
+            if payloads and self.vision.enabled():
+                terms = self.vision.terms(defect, payloads)
+                if terms:
+                    defect["screen_terms"] = terms
+                    defect["screen_terms_text"] = terms_text(terms)
+                    print(f"  [vision] {self.vision.last_note}")
+                elif self.vision.last_note:
+                    print(f"  [vision] {self.vision.last_note}")
+        except Exception as e:                                # noqa: BLE001
+            print(f"  [ONES] 详情/评论补全失败（继续用列表字段）: {e}")
+        defect["_enriched"] = True
+        return defect
+
     # --------------------------------------------------------- single defect
     def _process_one(self, defect: Dict, skip_verify: bool = False,
                      emit=None, should_cancel=None) -> Dict:
         did = str(defect.get("id") or "local")
         on_delta = _ai_on_delta(emit, did)
+        # 定位前先把详情/评论补齐：评论区是工单信息源的一部分，不能遗漏
+        defect = self._enrich_ones_defect(defect)
 
         if self.analyzer is None:
             analysis = self._analysis_without_repo(defect)
@@ -534,11 +579,15 @@ class AIDefectFixerPipeline:
             return [], []
         if not getattr(self.ones, "base_url", ""):
             return [], []
-        did = str(defect.get("id") or "")
+        did = str(defect.get("uuid") or defect.get("id") or "")
         if not did:
             return [], []
         try:
-            items = self.ones.fetch_attachments(did)
+            # 已补全过的工单直接传评论，避开重复往返（否则一条工单会被问两遍）
+            items = self.ones.fetch_attachments(
+                did,
+                discussions=(defect.get("comments") or [])
+                if defect.get("_enriched") else None)
         except Exception as e:
             print(f"  [attachments] 工单附件拉取异常（忽略）: {e}")
             return [], []
@@ -553,7 +602,7 @@ class AIDefectFixerPipeline:
 
         metas: List[Dict] = []
         payloads: List[Dict] = []
-        for idx, it in enumerate(items[:3], 1):
+        for idx, it in enumerate(items[:5], 1):
             data = bytes(it.get("data") or b"")
             if not data or len(data) > 8 * 1024 * 1024:
                 continue
@@ -620,7 +669,11 @@ class AIDefectFixerPipeline:
         # 工单自带截图（汇报人拍的现场）与我们的复刻截图并行成证据：
         # 拉图放在 page_read 开关之前——判读可关，但截图元数据要跟着 verify
         # 进提案、跟着 before 进复验钩子，人工与复验都还用得上。
-        tmetas, tpayloads = self._defect_images(defect)
+        # 定位前已为识图拉过的图直接复用，不再重下一遍。
+        tmetas = defect.get("ticket_images_meta")
+        tpayloads = defect.get("_ticket_payloads")
+        if tmetas is None:
+            tmetas, tpayloads = self._defect_images(defect)
         if tmetas:
             verify["ticket_images"] = tmetas
             _emit(emit, {"type": "stage", "stage": "verify", "status": "done",

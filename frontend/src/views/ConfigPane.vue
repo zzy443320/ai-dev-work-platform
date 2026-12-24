@@ -26,7 +26,7 @@
     真读路径 / 当前分支 / 工作区脏不脏 / 闸门命令），把结论写回卡上那一行。
 -->
 <script setup>
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, reactive, ref } from 'vue'
 import { useSettings } from '../composables/useSettings.js'
 import { useHealth } from '../composables/useHealth.js'
 import { useToast } from '../composables/useToast.js'
@@ -34,7 +34,7 @@ import { useToast } from '../composables/useToast.js'
 const {
   form, ph, ai, settings,
   aiSummaryHtml, gatePreviewHtml, repoHint,
-  saving, gateDirty,
+  saving, gateDirty, configDirty,
   loadSettings, saveSettings, onGateInput, onRepoPathChange,
 } = useSettings()
 
@@ -250,20 +250,7 @@ async function checkAll() {
 // ---------------------------------------------------------------------------
 // 抽屉：一次只装一段表单（其余用 .hidden 收着，仍在 DOM 里）
 // ---------------------------------------------------------------------------
-const drawerKey = ref('')
-const drawerCard = computed(() => CARD_BY_KEY[drawerKey.value] || null)
-
-function openCard(c) {
-  if (c.modal) { openAiModal(); return }
-  drawerKey.value = c.key
-}
-function closeDrawer() { drawerKey.value = '' }
-
-function onKeydown(e) {
-  if (e.key === 'Escape' && drawerKey.value) closeDrawer()
-}
-onMounted(() => window.addEventListener('keydown', onKeydown))
-onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
+const sectionKey = ref('repo')
 
 function openAiModal() {
   window.openAiModal && window.openAiModal()
@@ -278,7 +265,7 @@ function openAiModal() {
         配置
         <span class="head-note">仓库 · 模型 · 接入 · 闸门</span>
       </h2>
-      <span class="cfg-tip">点卡的「配置」在右侧抽屉里改；密钥类字段留空＝保持不变</span>
+      <span class="cfg-tip" role="status">{{ configDirty ? '有待保存修改' : '无待保存修改' }}</span>
     </div>
 
     <div class="config-grid ck">
@@ -298,7 +285,6 @@ function openAiModal() {
 
         <div class="ck-hero-txt">
           <h3>{{ heroTitle }}</h3>
-          <p>这一页回答的是「现在能不能开工」，不是「参数填什么」。点任意能力卡的「配置」在右侧抽屉里改。</p>
           <div class="ck-todo">
             <template v-if="gaps.length">
               <span v-for="g in gaps" :key="g.text">{{ g.text }}</span>
@@ -315,9 +301,16 @@ function openAiModal() {
         </div>
       </div>
 
-      <!-- ── 能力卡墙：8 张卡 = 8 项能力，卡上只放「状态 + 关键值」 ── -->
-      <div class="ck-grid">
-        <section v-for="c in CARDS" :key="c.key" class="ck-card" :data-key="c.key">
+    </div>
+    <div class="workspace-config">
+      <nav class="workspace-config-nav" aria-label="配置分组">
+        <button v-for="c in CARDS" :key="c.key" :data-key="c.key" class="workspace-pick" type="button"
+                :aria-pressed="sectionKey === c.key" @click="sectionKey = c.key">
+          <span class="ck-dot" :class="cardStates[c.key]"></span>{{ c.name }}
+        </button>
+      </nav>
+      <div class="workspace-panel-stack">
+        <section v-for="c in CARDS" v-show="sectionKey === c.key" :key="c.key" class="ck-card" :data-key="c.key">
           <div class="ck-head">
             <span class="ck-dot" :class="cardStates[c.key]"></span>
             <span class="ck-name">{{ c.name }}</span>
@@ -357,40 +350,11 @@ function openAiModal() {
             <button type="button" class="ck-mini" :disabled="!!checking" @click="runCheck(c.key)">
               {{ checking === c.key ? '检测中…' : '检测' }}
             </button>
-            <button type="button" class="ck-mini pri cfg" @click="openCard(c)">
-              {{ c.modal ? '设置' : '配置' }}
-            </button>
           </div>
         </section>
-      </div>
-    </div>
-
-    <div class="config-foot">
-      <div class="settings-actions" id="config-actions">
-        <el-button type="primary" class="btn-primary" id="btn-save" :disabled="saving" @click="saveSettings">
-          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2Z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
-          保存配置
-        </el-button>
-        <el-button class="btn-ghost" @click="loadSettings">重置</el-button>
-      </div>
-      <p class="settings-note">配置保存在本地 <code>ui_settings.json</code>（已加入 .gitignore，密钥不会进 git）。</p>
-    </div>
-
-    <!-- ── 编辑抽屉：常驻 DOM，只切 .hidden；一次只显示被点开的那一段表单 ──
-         Teleport 到 body 是为了 position:fixed 不受面板内层叠上下文影响。 -->
-    <Teleport to="body">
-      <div class="cfg-mask" :class="{ hidden: !drawerKey }" @click="closeDrawer"></div>
-      <aside class="cfg-drawer" :class="{ hidden: !drawerKey }" role="dialog" aria-modal="true"
-             :aria-label="drawerCard ? drawerCard.name : '配置编辑'">
-        <div class="cfg-drawer-head">
-          <h3>{{ drawerCard ? drawerCard.name : '' }}</h3>
-          <span class="cfg-drawer-tag">{{ drawerCard ? drawerCard.tag : '' }}</span>
-          <button type="button" class="x" title="关闭（Esc）" @click="closeDrawer">✕</button>
-        </div>
-
-        <div class="cfg-drawer-body">
+        <div class="workspace-config-form" v-show="sectionKey !== 'ai'">
           <!-- 代码仓库 -->
-          <section class="settings-group" id="cfg-group-repo" :class="{ hidden: drawerKey !== 'repo' }">
+          <section class="settings-group" id="cfg-group-repo" :class="{ hidden: sectionKey !== 'repo' }">
             <div class="group-head">
               <span class="group-title">代码仓库</span>
               <span class="group-tag req">必填</span>
@@ -408,7 +372,7 @@ function openAiModal() {
           </section>
 
           <!-- ONES 接入 -->
-          <section class="settings-group" id="cfg-group-ones" :class="{ hidden: drawerKey !== 'ones' }">
+          <section class="settings-group" id="cfg-group-ones" :class="{ hidden: sectionKey !== 'ones' }">
             <div class="group-head">
               <span class="group-title">ONES 接入</span>
               <span class="group-tag">关闭 Mock 时生效</span>
@@ -454,7 +418,7 @@ function openAiModal() {
           </section>
 
           <!-- Figma 接入 -->
-          <section class="settings-group" id="cfg-group-figma" :class="{ hidden: drawerKey !== 'figma' }">
+          <section class="settings-group" id="cfg-group-figma" :class="{ hidden: sectionKey !== 'figma' }">
             <div class="group-head">
               <span class="group-title">Figma 接入</span>
               <span class="group-tag">需求开发用</span>
@@ -481,7 +445,7 @@ function openAiModal() {
 
           <!-- 页面验证登录 -->
           <section class="settings-group" id="cfg-group-pagelogin"
-                   :class="{ hidden: drawerKey !== 'pagelogin' }">
+                   :class="{ hidden: sectionKey !== 'pagelogin' }">
             <div class="group-head">
               <span class="group-title">页面验证登录</span>
               <span class="group-tag">可选</span>
@@ -507,7 +471,7 @@ function openAiModal() {
           </section>
 
           <!-- 验收闸门 -->
-          <section class="settings-group" id="cfg-group-gate" :class="{ hidden: drawerKey !== 'gate' }">
+          <section class="settings-group" id="cfg-group-gate" :class="{ hidden: sectionKey !== 'gate' }">
             <div class="group-head">
               <span class="group-title">验收闸门</span>
               <span class="group-tag req">必填</span>
@@ -526,7 +490,7 @@ function openAiModal() {
           </section>
 
           <!-- Agentic 修复 -->
-          <section class="settings-group" id="cfg-agent-group" :class="{ hidden: drawerKey !== 'agent' }">
+          <section class="settings-group" id="cfg-agent-group" :class="{ hidden: sectionKey !== 'agent' }">
             <div class="group-head">
               <span class="group-title">Agentic 修复</span>
               <span class="group-tag">缺陷流水线</span>
@@ -662,7 +626,7 @@ function openAiModal() {
 
           <!-- 页面验证 -->
           <section class="settings-group" id="cfg-group-playwright"
-                   :class="{ hidden: drawerKey !== 'playwright' }">
+                   :class="{ hidden: sectionKey !== 'playwright' }">
             <div class="group-head">
               <span class="group-title">页面验证</span>
               <span class="group-tag">可选</span>
@@ -682,13 +646,13 @@ function openAiModal() {
           </section>
         </div>
 
-        <div class="cfg-drawer-foot">
-          <el-button type="primary" class="btn-primary" :disabled="saving" @click="saveSettings">
+        <div class="settings-actions" id="config-actions">
+          <el-button type="primary" class="btn-primary" id="btn-save" :disabled="saving" @click="saveSettings">
             保存配置
           </el-button>
           <el-button class="btn-ghost" @click="loadSettings">重置</el-button>
         </div>
-      </aside>
-    </Teleport>
+      </div>
+    </div>
   </section>
 </template>

@@ -106,6 +106,7 @@ class ArtifactStore(JsonRecordStore):
                 "framework": payload.get("framework", ""),
                 "stack_note": payload.get("stack_note", ""),
                 "figma_url": payload.get("figma_url", ""),
+                **({"preview_entry": payload["preview_entry"]} if payload.get("preview_entry") else {}),
                 "error": payload.get("error", ""),
                 "raw": payload.get("raw", ""),
                 # 长任务作业的协作上下文（角色卡、工作项、复核结论）；其他类型为空

@@ -268,6 +268,54 @@ def main() -> int:
               and cleaned.startswith('{"action"'))
         check("无 DSML 的文本原样返回",
               chat_mod._strip_dsml("普通回答，没有泄漏。") == "普通回答，没有泄漏。")
+        # 整段回复就是一块 DSML 模板（真实案例 2026-10-22，问答连发多条全变成
+        # 「（没有产出内容）」且无任何提示）：要能从模板里恢复出 invoke 并执行。
+        dsml_only = ('<｜｜DSML｜｜ calls>\n'
+                     '<｜｜DSML｜｜ invoke name="repo_grep">\n'
+                     '<｜｜DSML｜｜ parameter name="pattern" string="true">组织机构'
+                     '</｜｜DSML｜｜ parameter>\n'
+                     '<｜｜DSML｜｜ parameter name="max_hits" string="false">60'
+                     '</｜｜DSML｜｜ parameter>\n'
+                     '</｜｜DSML｜｜ invoke>\n'
+                     '<｜｜DSML｜｜ invoke name="repo_grep">\n'
+                     '<｜｜DSML｜｜ parameter name="pattern" string="true">'
+                     'organization|orgTree</｜｜DSML｜｜ parameter>\n'
+                     '<｜｜DSML｜｜ parameter name="glob" string="true">.{ts,vue,js}'
+                     '</｜｜DSML｜｜ parameter>\n'
+                     '<｜｜DSML｜｜ parameter name="max_hits" string="false">60'
+                     '</｜｜DSML｜｜ parameter>\n'
+                     '</｜｜DSML｜｜ invoke>\n'
+                     '</｜｜DSML｜｜ calls>')
+        recovered = chat_mod._dsml_tool_calls(dsml_only)
+        check("DSML 整块模板能恢复出调用",
+              len(recovered) == 2 and recovered[0]["tool"] == "repo_grep",
+              str(recovered)[:200])
+        check("展开形态参数逐个还原（含类型）",
+              recovered and recovered[0]["arguments"] == {"pattern": "组织机构",
+                                                          "max_hits": 60},
+              str((recovered[0] if recovered else {}).get("arguments")))
+        check("arguments JSON 形态也兼容",
+              chat_mod._dsml_tool_calls(
+                  '<｜｜DSML｜｜ invoke name="repo_grep">\n'
+                  '<｜｜DSML｜｜ parameter name="arguments" string="false">'
+                  '{"pattern": "定时任务"}</｜｜DSML｜｜ parameter>\n'
+                  '</｜｜DSML｜｜ invoke>')[0]["arguments"] == {"pattern": "定时任务"})
+        check("清洗后仍为空串（恢复不依赖 strip）",
+              chat_mod._strip_dsml(dsml_only) == "")
+        # run_chat 端到端：第一轮 DSML-only → 恢复执行检索 → 第二轮正常回答
+        ai9 = FakeAI([dsml_only, "组织机构页在 src/views/OrgTree.vue，问题出在渲染。"])
+        res9 = chat_mod.run_chat(ai9, rd, [], "打开组织机构后页面空白", max_rounds=3)
+        check("DSML-only 轮次恢复执行了检索",
+              len(res9.get("tools") or []) == 2, str(res9.get("tools"))[:200])
+        check("恢复后最终回答正常给出",
+              res9.get("reply") == "组织机构页在 src/views/OrgTree.vue，问题出在渲染。")
+        # 最后一轮仍是 DSML-only 且没有轮次可续：给出明确的兜底说明而不是空串
+        ai10 = FakeAI([dsml_only])
+        res10 = chat_mod.run_chat(ai10, rd, [], "打开组织机构后页面空白", max_rounds=1)
+        check("无轮次可续时兜底说明非空",
+              bool((res10.get("reply") or "").strip())
+              and "没有输出任何正文" in res10["reply"],
+              str(res10.get("reply"))[:120])
 
         # ── 6/7. 提案抽取 ──
         print("\n[5] 提案抽取与归一")

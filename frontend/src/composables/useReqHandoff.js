@@ -11,6 +11,7 @@ import { ref } from 'vue'
 
 /** 待交接的草稿 { requirement, notes, source, at }；null = 没有 */
 const draft = ref(null)
+const apiDraft = ref('')
 
 export function useReqHandoff() {
   /** 从分诊页发出交接 */
@@ -30,5 +31,5 @@ export function useReqHandoff() {
     return d
   }
 
-  return { draft, send, take }
+  return { draft, apiDraft, send, take }
 }

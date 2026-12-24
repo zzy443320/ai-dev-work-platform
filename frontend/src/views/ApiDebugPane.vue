@@ -1,62 +1,95 @@
 <script setup>
-// 接口联调页签（#pane-apidebug）：接口文档 → 对接方案。
-// 旧版 index.html:593-635 的等价迁移。表单字段全部走 useTasks()（必须解构）。
-//
-// 参数形态（2026-10-13 改版）：接口文档是 rows=10 的长文本 → schema 分档判给
-// **常驻参数轨**（rail）。它取代的是原来「摘要 chip + 右侧浮层抽屉」：抽屉一开
-// 主列让位 436px、窄屏还会退成遮罩模态；轨是这一屏 grid 的真实第二列，长文档
-// 拿到的是稳定宽度，产出物面板也不会被顶到首屏以下。
-// 字段定义来自 /api/params/schema；控件 id 沿用 #api-doc / #api-base /
-// #api-framework / #api-context / #api-notes，按钮 id 沿用 #btn-apidebug。
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useTasks } from '../composables/useTasks.js'
 import { useParamModel } from '../composables/useParamModel.js'
+import { useTaskOutput } from '../composables/useTaskOutput.js'
+import { useReqHandoff } from '../composables/useReqHandoff.js'
 import ParamLayout from '../components/ParamLayout.vue'
+import WorkspaceViews from '../components/WorkspaceViews.vue'
+import TaskOutputFiles from '../components/TaskOutputFiles.vue'
 
-const {
-  apiDoc, apiBase, apiFramework, apiContext, apiNotes,
-  running, runTask,
-} = useTasks()
-
+const { apiDoc, apiBase, apiFramework, apiContext, apiNotes, running, runTask } = useTasks()
 const params = useParamModel({ apiDoc, apiBase, apiFramework, apiContext, apiNotes })
+const { artifact, artifactId, files, checklist, error, loading, generate, review } = useTaskOutput('apidebug', runTask)
+const { apiDraft } = useReqHandoff()
+const handedOff = ref('')
 
-/** 回显区标题上的真实计数 —— 只报已经有的数，不做任何加工。 */
-const apiDocChars = computed(() => (apiDoc.value || '').trim().length)
+watch(apiDraft, (draft) => {
+  if (!draft) return
+  handedOff.value = draft
+  apiDraft.value = ''
+}, { immediate: true })
+
+const views = [
+  { value: 'source', label: '契约原文' },
+  { value: 'plan', label: '对接方案' },
+  { value: 'checks', label: '联调清单' },
+]
+const view = ref('source')
+const apiDocChars = computed(() => apiDoc.value.trim().length)
+const inputSignature = computed(() => JSON.stringify([apiDoc.value, apiBase.value, apiFramework.value, apiContext.value, apiNotes.value]))
+const lastSignature = ref('')
+
+async function onGenerate() {
+  const signature = inputSignature.value
+  if (await generate()) {
+    lastSignature.value = signature
+    view.value = 'plan'
+  }
+}
+
+function useHandoff() {
+  apiNotes.value = [apiNotes.value.trim(), handedOff.value].filter(Boolean).join('\n\n')
+  handedOff.value = ''
+}
 </script>
 
 <template>
-  <ParamLayout name="apidebug" :model="params">
+  <ParamLayout name="apidebug" :model="params" position="start">
     <template #actions>
-      <el-button type="primary" class="btn-primary" id="btn-apidebug" :disabled="running"
-                 @click="runTask('apidebug')">生成联调方案</el-button>
+      <el-button type="primary" id="btn-apidebug" :loading="loading" :disabled="running"
+                 @click="onGenerate">生成联调方案</el-button>
     </template>
 
-    <section class="panel" id="api-panel">
-      <div class="panel-head">
-        <h2>
-          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6" /><polyline points="8 6 2 12 8 18" /></svg>
-          接口联调 · 对接方案生成
-        </h2>
+    <section class="panel workspace-section" id="api-panel">
+      <div class="panel-head"><h2>接口联调</h2></div>
+      <div v-if="handedOff" class="info-note">
+        <details><summary>需求开发交接内容</summary><pre class="log">{{ handedOff }}</pre></details>
+        <el-button size="small" @click="useHandoff">带入联调备注</el-button>
       </div>
-
-      <!-- 舞台区：把「AI 要读的接口文档原文」回显成终端块，与需求开发的
-           #figma-tree、代码测试的 #test-preview 同一套契约（空态走
-           style.css 的 `#api-stage:empty::before` + data-placeholder）。
-           为什么要有它：这个面板原先只有一行说明文字，右侧参数轨 780px 高，
-           中间空出 673px —— 看着像版式坏了。回显原文不是装饰：贴进来的
-           Swagger / curl 在 294px 宽的轨里根本读不完，这里才是能核对的地方。 -->
-      <div class="api-stage">
+      <WorkspaceViews v-model="view" label="接口方案视图" :options="views" />
+      <p v-if="error" class="workspace-status" role="alert">{{ error }}</p>
+      <p v-if="lastSignature && lastSignature !== inputSignature" class="workspace-status">输入已改动，当前方案对应上次提交的内容。</p>
+      <div v-show="view === 'source'" class="api-stage">
         <div class="src-caption">
-          <span class="src-title">接口文档原文（只读回显，AI 的分析依据）</span>
-          <span class="src-state" :class="{ hidden: !running }">生成中…</span>
-          <span class="src-state ok" :class="{ hidden: running || !apiDoc }">已贴入 {{ apiDocChars }} 字符</span>
+          <span class="src-title">接口文档原文</span>
+          <span v-if="apiDocChars" class="src-state ok">{{ apiDocChars }} 字符</span>
         </div>
-        <pre v-if="apiDoc" id="api-stage" class="log">{{ apiDoc }}</pre>
-        <pre v-else id="api-stage" class="log"
-             :data-placeholder="'还没有接口文档。在右侧「联调参数」贴 Swagger/OpenAPI JSON、Markdown 或 curl 示例，贴完这里会原样回显，点「生成联调方案」即以此为依据。'" />
+        <pre id="api-stage" class="log" data-placeholder="粘贴 Swagger/OpenAPI、Markdown 或 curl 示例。">{{ apiDoc }}</pre>
       </div>
-
-      <div class="info-note">产出：对接步骤、需要新建/修改的文件（请求封装 + 类型定义 + 调用代码）、mock 数据、联调 checklist。<br>全部先落成下方「产出物」，人工采纳才写工作区（不 commit、不 push）。</div>
+      <div v-show="view === 'plan'">
+        <div v-if="artifact" class="workspace-panel-stack">
+          <p v-if="artifact.summary">{{ artifact.summary }}</p>
+          <div v-if="artifact.endpoints?.length" class="workspace-table">
+            <table class="st-table">
+              <thead><tr><th>方法</th><th>接口</th><th>说明</th></tr></thead>
+              <tbody><tr v-for="(endpoint, index) in artifact.endpoints" :key="index">
+                <td>{{ endpoint.method }}</td><td><code>{{ endpoint.path }}</code></td><td>{{ endpoint.note }}</td>
+              </tr></tbody>
+            </table>
+          </div>
+          <pre v-if="artifact.plan" class="log">{{ artifact.plan }}</pre>
+          <TaskOutputFiles :files="files" />
+          <details v-if="artifact.mock_data"><summary>查看 Mock 数据</summary><pre class="log">{{ artifact.mock_data }}</pre></details>
+        </div>
+        <p v-else class="empty">生成后在这里核对对接步骤和文件。</p>
+      </div>
+      <div v-show="view === 'checks'">
+        <ul v-if="checklist.length" class="workspace-list"><li v-for="(line, index) in checklist" :key="index">{{ line }}</li></ul>
+        <p v-else class="empty">暂无联调清单。</p>
+        <p v-if="artifact" class="workspace-status">此清单由接口文档生成。实际联调结果需另行记录。</p>
+      </div>
+      <el-button v-if="artifactId" class="workspace-status" @click="review">审阅产出物</el-button>
     </section>
   </ParamLayout>
 </template>

@@ -26,7 +26,7 @@ import TeamAgentTerminal from './TeamAgentTerminal.vue'
 import TeamPlanItem from './TeamPlanItem.vue'
 
 const {
-  roles, running, paused, replaying, agents, plan, review, runMeta,
+  roles, running, runId, runTitle, replaying, agents, plan, review, runMeta, artifact,
   filter, filterOptions, setFilter, visibleLogLines, hasLog, planSummary,
   interventions, interveneHint, interveneAgent, interveneText,
   sendMessage, stream,
@@ -34,6 +34,7 @@ const {
 
 const { toast } = useToast()
 const { openRunModal } = useRunModal()
+const emit = defineEmits(['open-artifact'])
 
 const canIntervene = computed(() => running.value)
 
@@ -60,17 +61,6 @@ function roleName(id) {
 function agentName(a) {
   return (a && (a.name || a.id)) || ''
 }
-function agentPct(a) {
-  const p = (a && a.progress) || {}
-  return p.total ? Math.round((p.done / p.total) * 100) : 0
-}
-function agentFiles(a) {
-  return (a && a.files) || []
-}
-function agentNote(a) {
-  const n = (a && a.notes) || []
-  return n[n.length - 1] || ''
-}
 
 /** 把「人工介入」的收件人切到当前正在看输出的这个角色（发送流程一行没改） */
 function pickInterveneTarget() {
@@ -81,8 +71,8 @@ function pickInterveneTarget() {
 }
 
 /** 作业开始/切换历史回放：中间段回到时间线，抽屉跟着关掉（新现场新看） */
-watch([running, replaying], ([r, rp]) => {
-  if (r || rp) {
+watch([runId, running, replaying], ([id, r, rp]) => {
+  if (id || r || rp) {
     view.value = 'timeline'
     drawerAgent.value = ''
   }
@@ -161,18 +151,20 @@ watch(drawerAgent, (id) => {
     <div class="panel-head ck-head">
       <h2>
         <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1" /><rect x="14" y="3" width="7" height="7" rx="1" /><rect x="3" y="14" width="7" height="7" rx="1" /><rect x="14" y="14" width="7" height="7" rx="1" /></svg>
-        运行监视 · 子 Agent 实况
+        {{ runTitle || '运行监视' }}
       </h2>
       <span class="count-badge" :class="{ hidden: !running }" id="team-live-badge">运行中</span>
       <span class="muted" id="team-run-meta">{{ runMeta }}</span>
       <span class="sp-flex" />
 
       <!-- 中间段两视图切换（互斥；角色输出在浮层抽屉里，点名片打开） -->
-      <div class="ck-views" role="tablist">
-        <button type="button" class="ck-vbtn" :class="{ on: view === 'timeline' }"
+      <div class="ck-views" role="group" aria-label="作业详情视图">
+        <button type="button" class="ck-vbtn" :class="{ on: view === 'timeline' }" :aria-pressed="view === 'timeline'"
                 @click="view = 'timeline'">实时时间线</button>
-        <button type="button" class="ck-vbtn" :class="{ on: view === 'items' }"
+        <button type="button" class="ck-vbtn" :class="{ on: view === 'items' }" :aria-pressed="view === 'items'"
                 @click="view = 'items'">工作项 <span class="ck-vnum" id="team-plan-summary">{{ planSummary }}</span></button>
+        <button type="button" class="ck-vbtn" :class="{ on: view === 'deliverables' }" :aria-pressed="view === 'deliverables'"
+                @click="view = 'deliverables'">交付物</button>
       </div>
 
       <label class="filter-wrap ck-filter" :class="{ hidden: view !== 'timeline' }">
@@ -203,6 +195,11 @@ watch(drawerAgent, (id) => {
 
     <!-- ② 中间段：工作项 / 时间线 二选一；时间线占满剩余高度 -->
     <div class="ck-mid">
+      <div v-show="view === 'deliverables'" class="workspace-card">
+        <h3>当前作业交付物</h3>
+        <el-button v-if="artifact" type="primary" @click="emit('open-artifact', artifact)">审阅作业产出物</el-button>
+        <p v-else class="workspace-status">{{ running ? '作业完成后显示交付物。' : '此作业暂无交付物。' }}</p>
+      </div>
       <!-- 工作项（含复核结论）：决策官拆出来的活 + 复核官收口结论 -->
       <div id="team-plan-panel" class="ck-view ck-items" :class="{ hidden: view !== 'items' }">
         <div id="team-plan" class="team-plan">

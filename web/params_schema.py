@@ -238,7 +238,7 @@ MODULES: dict[str, dict] = {
                placeholder="留空则用设置里的",
                # 取稿通道切到「浏览器打开」时这一格没有意义，收起来
                visible_when={"key": "figmaMode", "not": "browser"}),
-            _f("reqDesc", "req-desc", "需求描述", "textarea", required=True,
+            _f("reqDesc", "req-desc", "需求描述", "textarea", optional=True,
                default="", rows=5,
                placeholder="这个页面/组件要做什么：交互、数据来源、状态与边界情况"),
             _f("reqContext", "req-context", "现有代码参考", "textarea",

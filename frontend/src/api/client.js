@@ -121,6 +121,7 @@ export const api = {
   repoFile: (rel) => http.get(`/api/repo/file?path=${enc(rel)}`),
   figmaFetch: (payload) => http.post('/api/figma/fetch', payload),
   taskRun: (payload) => http.post('/api/tasks/run', payload),
+  figmaPreview: (payload, signal) => http.post('/api/tasks/reqdev/preview', payload, { signal }),
 
   // 自测（2026-10-21）：ONES 测试情况 tab 的用例预览 + 一次自测运行
   selftestCases: (issue) => http.get(`/api/selftest/cases?issue=${enc(issue)}`),
@@ -155,6 +156,7 @@ export const api = {
 // JSON 客户端 —— 它们的响应体是事件流，不是一次性的 JSON。
 // 集中列出是为了「前端到底开了哪几条流」可一眼查全。
 export const STREAM_URLS = {
+  reqdev: '/api/tasks/reqdev/stream',
   run: '/api/run/stream',           // 缺陷修复流水线
   probe: '/api/probe/stream',       // 缺陷探测
   chat: '/api/chat/stream',         // 问答

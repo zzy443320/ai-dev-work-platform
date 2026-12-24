@@ -26,10 +26,9 @@ import './styles/resources.css'
 // 自测（2026-10-21 新增模块）：逐条判定表 + 三态徽标 + 环境摘要。
 // 与 resources.css 同一位置：皮肤层之前，只走颜色令牌。
 import './styles/selftest.css'
-// 黏土糖果皮肤层（2026-10-12）。必须排在最后：它只改外观（圆角/软阴影/配色），
-// 不动结构、id、class 与布局尺寸，靠「最后加载」赢过前面所有同权重规则。
-// 契约见文件头（--topbar-h、#figma-tree:empty::before、display:grid 等一律不碰）。
-import './styles/skin-clay.css'
+import './styles/pulse.css'
+import './styles/workspaces.css'
+import './styles/chat.css'
 
 import { loadParamSchema } from './composables/useParamSchema.js'
 

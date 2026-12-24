@@ -31,8 +31,8 @@ import TeamCockpit from '../components/TeamCockpit.vue'
 const {
   roles, title, scope, framework, rounds, task, notes, roleOn,
   running, paused,
-  start, intervene, askReplan, loadRoles,
-  runs, runsError, loadRuns, openRun,
+  start, intervene, askReplan,
+  runs, runsError, loadRuns, openRun, runId,
   ensure,
 } = useTeam()
 
@@ -83,6 +83,7 @@ const paramTitle = computed(() => (paramModule('team') || {}).title || '作业�
  * 与其让人误以为改了会生效，不如把这一批到底用什么在跑明说。
  */
 const batch = ref([])
+const setupOpen = ref(false)
 const ROLE_SHORT = { planner: '决策官', coder: '编码工程师', tester: '测试工程师', reviewer: '复核官' }
 
 /** 用户点了「开始作业」 */
@@ -118,6 +119,7 @@ function runProg(x) {
 }
 /** 历史卡片的 onClick —— 旧版是内联 onclick="openTeamRun('id')" */
 function onRunClick(id) {
+  setupOpen.value = false
   openRun(id)
 }
 
@@ -136,6 +138,8 @@ onMounted(async () => {
           <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="7" r="3" /><circle cx="18" cy="7" r="3" /><circle cx="12" cy="18" r="3" /><path d="M9 7h6M8.3 9.4l2.5 6M15.7 9.4l-2.5 6" /></svg>
           长任务作业 · 多子 Agent 协作
         </h2>
+        <el-button v-if="!running" type="primary" size="small" :aria-expanded="setupOpen"
+                   aria-controls="team-setup" @click="setupOpen = !setupOpen">{{ setupOpen ? '收起作业参数' : '新建作业' }}</el-button>
       </div>
       <!-- 运行中控制（暂停 / 继续 / 重规划 / 跳过 / 终止）刻意**留在配置面板**：
            它们是跑起来之后对着右侧运行台用的运行中控制，不是输入参数。
@@ -148,14 +152,7 @@ onMounted(async () => {
         <el-button id="btn-team-skip" :disabled="!running" @click="onIntervene('skip')">跳过当前项</el-button>
         <el-button type="danger" id="btn-team-stop" :disabled="!running" @click="onIntervene('stop')">终止</el-button>
       </div>
-      <div class="info-note">
-        把大任务拆给不同职责的子 Agent 去跑：<strong>决策官</strong>拆工作项定方案，<strong>编码工程师</strong>逐项实现，<strong>测试工程师</strong>补测试，<strong>复核官</strong>收口找问题。<br>
-        跑的过程中右侧运行台会实时显示每个角色在做什么，你可以随时<strong>追问 / 纠偏 / 重规划 / 暂停 / 跳过 / 终止</strong>——注意模型调用无法中途打断，这些指令都在<strong>当前步骤结束后的安全边界</strong>生效，界面会如实标出。<br>
-        全程<strong>不写目标仓库</strong>：结果汇总成一份产出物，人工采纳才写工作区（不 commit、不 push）。
-      </div>
-
-      <!-- 作业参数：空闲是可编辑轨（开始作业 / 刷新历史在轨底），
-           跑动中同一位置换成「本批配置」定格卡。 -->
+      <div id="team-setup" v-show="setupOpen || running">
       <ParamRail v-if="!running" name="team" :model="params" :opt-label="roleLabel">
         <template #actions>
           <el-button type="primary" id="btn-team-run" :disabled="running" @click="onStart">开始作业</el-button>
@@ -168,10 +165,11 @@ onMounted(async () => {
           <el-button id="btn-team-history-refresh" @click="loadRuns()">刷新历史</el-button>
         </template>
       </ParamLocked>
+      </div>
     </section>
 
     <!-- ② 运行监视（右）：一整块卡 —— 看板 / 中间段（时间线·工作项）/ 介入条（+ 输出浮层抽屉） -->
-    <TeamCockpit />
+    <TeamCockpit @open-artifact="(id) => emit('open-artifact', id)" />
 
     <!-- ③ 历史作业（通栏）：计划、每个角色的动作轨迹与人工介入的留档 -->
     <section class="panel collapsible" id="team-history-panel"
@@ -182,6 +180,7 @@ onMounted(async () => {
           历史作业
           <span class="count-badge" :class="{ hidden: !runs.length }" id="team-history-count">{{ runs.length }}</span>
         </h2>
+        <el-button text size="small" @click="loadRuns()">刷新</el-button>
         <el-button text circle class="fold-btn" title="折叠 / 展开" @click="toggleFold('team-history-panel')">
           <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9" /></svg>
         </el-button>
@@ -192,6 +191,7 @@ onMounted(async () => {
         <!-- 历史作业卡同样要能键盘打开（理由见 ProposalCard 文件头那段注释） -->
         <el-card shadow="never" v-for="x in runs" :key="x.id" class="pcard" :class="`pc-${runCls(x)}`"
                  tabindex="0" role="button" :aria-label="`回放作业 ${x.title || x.id || ''}`"
+                 :aria-pressed="runId === x.id"
                  @click="onRunClick(x.id)"
                  @keydown.enter.prevent="onRunClick(x.id)"
                  @keydown.space.prevent="onRunClick(x.id)">

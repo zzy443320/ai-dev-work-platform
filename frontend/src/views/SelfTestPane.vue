@@ -16,6 +16,7 @@ import { useSelfTest } from '../composables/useSelfTest.js'
 import { useParamModel } from '../composables/useParamModel.js'
 import { elapsedText } from '../composables/useRunLease.js'
 import ParamLayout from '../components/ParamLayout.vue'
+import WorkspaceViews from '../components/WorkspaceViews.vue'
 
 const {
   stIssue, stUrl, stRoutes, stLanes, stCases, stReqDoc, stFigma, stLimit,
@@ -64,6 +65,13 @@ const counts = computed(() => (result.value && result.value.counts) || {})
 const laneRows = computed(() => (result.value && result.value.lanes) || [])
 const env = computed(() => (result.value && result.value.environment) || {})
 const notes = computed(() => (result.value && result.value.notes) || [])
+const statusFilter = ref('all')
+const filteredVerdicts = computed(() => verdicts.value.filter((row) =>
+  statusFilter.value === 'all' || row.status === statusFilter.value))
+const statusOptions = computed(() => [
+  { value: 'all', label: '全部', count: verdicts.value.length },
+  ...Object.entries(STATUS_LABEL).map(([value, label]) => ({ value, label, count: counts.value[value] || 0 })),
+])
 
 /** 采到空白页的路由：这类结论最容易被质疑「我本地明明是好的」，
     所以在环境摘要里直接给出工具看到的落点与截图入口。 */
@@ -113,14 +121,6 @@ const evidenceShots = computed(() => {
   }
   return rows
 })
-/** 拆分出的检查项（判定表的标题列单独抽出来当「拆分清单」看） */
-const splitItems = computed(() => {
-  const by = { case: [], req: [], figma: [] }
-  for (const v of verdicts.value) {
-    if (by[v.lane]) by[v.lane].push(v.title)
-  }
-  return by
-})
 </script>
 
 <template>
@@ -135,7 +135,7 @@ const splitItems = computed(() => {
                  title="从 ONES 工单「测试情况」下拉关联用例（只预览，不判定）"
                  @click="pullCases">{{ pulling ? '拉取中…' : '拉取用例' }}</el-button>
       <el-button type="primary" class="btn-primary" id="btn-selftest" :disabled="running"
-                 @click="runSelfTest">{{ running ? '自测中…' : '开始自测' }}</el-button>
+                 @click="statusFilter = 'all'; runSelfTest()">{{ running ? '自测中…' : '开始自测' }}</el-button>
     </template>
 
     <!-- 附件区挂在参数轨的 notes 位：它讲的就是「需求文档这个参数怎么给」。
@@ -189,7 +189,8 @@ const splitItems = computed(() => {
         </div>
       </div>
 
-      <template v-if="evidenceShots.length">
+      <details v-if="evidenceShots.length" class="workspace-card">
+        <summary>环境采证截图（{{ evidenceShots.length }} 张）</summary>
         <div class="src-caption">
           <span class="src-title">采证截图（自测浏览器实际看到的页面）</span>
           <span class="src-state ok">{{ evidenceShots.length }} 张</span>
@@ -204,7 +205,7 @@ const splitItems = computed(() => {
             </span>
           </a>
         </div>
-      </template>
+      </details>
 
       <div v-if="verdicts.length" class="st-counts" id="st-counts">
         <span class="st-chip pass">通过 {{ counts.pass || 0 }}</span>
@@ -226,12 +227,14 @@ const splitItems = computed(() => {
         </span>
       </div>
 
-      <table v-if="verdicts.length" class="st-table" id="st-verdicts">
+      <WorkspaceViews v-if="verdicts.length" v-model="statusFilter" label="自测结论筛选" :options="statusOptions" />
+      <div v-if="verdicts.length" class="workspace-table">
+      <table class="st-table" id="st-verdicts">
         <thead>
           <tr><th>链路</th><th>检查项</th><th>结论</th><th>依据</th><th>证据</th></tr>
         </thead>
         <tbody>
-          <tr v-for="v in verdicts" :key="`${v.lane}-${v.id}`" :class="`row-${v.status}`">
+          <tr v-for="v in filteredVerdicts" :key="`${v.lane}-${v.id}`" :class="`row-${v.status}`">
             <td class="st-lane">{{ LANE_LABEL[v.lane] || v.lane }}</td>
             <td class="st-title">
               {{ v.title }}
@@ -240,13 +243,18 @@ const splitItems = computed(() => {
             <td><span class="st-badge" :class="v.status">{{ STATUS_LABEL[v.status] || v.status }}</span></td>
             <td class="st-reason">{{ v.reason || '—' }}</td>
             <td>
-              <a v-if="v.evidence && v.evidence[0]" :href="shotUrl(v.evidence[0])"
-                 target="_blank" rel="noopener">截图</a>
-              <span v-else class="st-dim">—</span>
+              <template v-if="v.evidence?.some(shotUrl)">
+                <div v-for="(path, index) in v.evidence.filter(shotUrl)" :key="path">
+                  <a :href="shotUrl(path)" target="_blank" rel="noopener">截图 {{ index + 1 }}</a>
+                </div>
+              </template>
+              <span v-else class="st-dim">无截图</span>
             </td>
           </tr>
+          <tr v-if="!filteredVerdicts.length"><td colspan="5" class="empty">当前筛选没有判定项。</td></tr>
         </tbody>
       </table>
+      </div>
       <pre v-else id="st-verdicts" class="log"
            :data-placeholder="'还没有判定结果。在右侧「自测参数」里填环境地址，并给三条链路之一提供输入（工单 / 用例 / 需求文档 / Figma 链接），再点「开始自测」。'" />
 

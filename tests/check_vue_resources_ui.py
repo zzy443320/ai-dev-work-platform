@@ -25,7 +25,7 @@ TESTS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(TESTS_DIR))
 sys.path.insert(0, str(TESTS_DIR.parent))
 
-from temp_server import serve                       # noqa: E402
+from temp_server import launch_chromium, serve      # noqa: E402
 from playwright.sync_api import sync_playwright      # noqa: E402
 
 OK, BAD = [], []
@@ -67,14 +67,16 @@ def main() -> int:
     errors = []
     with serve(kb="fixture") as srv:
         with sync_playwright() as p:
-            browser = p.chromium.launch()
+            browser = launch_chromium(p)
             page = browser.new_page(viewport={"width": 1440, "height": 900})
             page.on("pageerror", lambda e: errors.append(f"pageerror: {e}"))
             page.on("console", lambda m: errors.append(f"console.{m.type}: {m.text}")
-                    if m.type == "error" else None)
+                    if m.type == 'error' and not m.location.get('url', '').endswith('/favicon.ico') else None)
 
             # 空板开局：先验「第一次进来」的引导态，再看增改
-            page.goto(srv.base + "/", wait_until="domcontentloaded")
+            # `?view=classic`：`/` 的默认入口已是图谱工作台（Atlas），本文件断言的是
+            # 经典层的 #pane-* 结构。用例必须显式声明测哪一层，不能依赖默认值。
+            page.goto(srv.base + "/?view=classic", wait_until="domcontentloaded")
             # __APP_READY__ 在挂载前就已赋值（= 那个 Promise 本身），等它没用；
             # switchTab 是 App.vue setup 里挂上去的，等它才等于「界面真的起来了」
             page.wait_for_function("() => typeof window.switchTab === 'function'", timeout=20000)

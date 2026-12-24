@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>自测 · 模块重构评审</title>
+<style>:root{color-scheme:dark;--bg:#171411;--panel:#211b17;--raised:#2a221c;--rail:#1c1714;--line:#44362d;--soft:#34271f;--ink:#faeee4;--muted:#bfa99a;--accent:#ffb38c;--hot:#ff9569;--sage:#a7d6ab;--amber:#f8ce85;--red:#ffaaa1;--blue:#9ec9ec;--mono:"Cascadia Mono",Consolas,monospace;font-family:"Segoe UI","Microsoft YaHei",sans-serif}
+*,*::before,*::after{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font-size:14px;line-height:1.5}button,input,textarea,select{font:inherit}button,a,input,textarea,select,summary{outline-offset:4px}:focus-visible{outline:2px solid var(--accent)}button,summary{cursor:pointer}a{color:var(--accent);text-underline-offset:4px}p{margin:0}h1,h2,h3{margin:0;line-height:1.25}h1{font-size:clamp(29px,4vw,46px);letter-spacing:-.04em;font-weight:690}h2{font-size:17px;font-weight:650}h3{font-size:14px;font-weight:650}small,.muted{color:var(--muted);font-size:12px}[hidden]{display:none!important}strong,b{font-weight:650}code,pre,.mono{font-family:var(--mono);overflow-wrap:anywhere}pre{white-space:pre-wrap;margin:0;padding:16px;border:1px solid var(--line);border-radius:8px;background:#171412;color:#ecd4c4;font-size:12px;line-height:1.65}ins,del{display:block;text-decoration:none;padding:1px 5px;border-radius:3px}ins{background:#213024;color:#b9dfb9}del{background:#3b2420;color:#ffbab1}
+.top{border-bottom:1px solid var(--line);background:var(--rail)}.top-inner{max-width:1380px;margin:auto;padding:14px clamp(16px,4vw,54px);display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px}.brand{display:inline-flex;align-items:center;gap:9px;color:var(--ink);text-decoration:none;font-size:13px;font-weight:650}.mark{width:25px;height:25px;display:grid;place-items:center;border:1px solid #79513d;border-radius:7px;background:#39271e;color:var(--accent);font-size:17px}.top-tools,.row,.tabs,.toolbar{display:flex;align-items:center;flex-wrap:wrap;gap:8px}.top-tools a{font-size:12px}.top-tools small{border-right:1px solid var(--line);padding-right:12px}.wrap{max-width:1380px;margin:auto;padding:0 clamp(16px,4vw,54px) 42px}.heading{display:flex;justify-content:space-between;align-items:flex-end;gap:16px;padding:29px 0 21px;border-bottom:1px solid var(--line);margin-bottom:16px}.heading p{color:var(--muted);margin-top:7px}.toolbar{margin:0 0 14px}.spread{justify-content:space-between}.right{margin-left:auto}
+.panel{padding:17px;border:1px solid var(--line);border-radius:12px;background:var(--panel);min-width:0}.panel>h2,.panel-head{margin-bottom:14px}.panel-head small{display:block;margin-top:4px}.divider{border-top:1px solid var(--line);margin-top:13px;padding-top:13px}.grid{display:grid;gap:14px;align-items:start}.two{grid-template-columns:minmax(0,1fr) minmax(0,.86fr)}.split{grid-template-columns:minmax(215px,.54fr) minmax(0,1.46fr)}.three{grid-template-columns:minmax(170px,.63fr) minmax(0,1.42fr) minmax(205px,.68fr)}.even{grid-template-columns:repeat(3,minmax(0,1fr))}.four{grid-template-columns:repeat(4,minmax(0,1fr))}.stack{display:grid;gap:10px;min-width:0}.vspace{margin-top:14px}.layout-row{display:flex;justify-content:space-between;align-items:flex-start;gap:10px}.tile{padding:13px 14px;border:1px solid var(--line);border-radius:9px;background:var(--raised);min-width:0}.tile p,.tile small{display:block;margin-top:5px}.target{background:linear-gradient(135deg,#38271e,var(--panel) 54%);border-color:#79513d}.metric strong{display:block;font:650 clamp(20px,3vw,31px)/1.4 var(--mono);letter-spacing:-.06em}.metric small{display:block}.metric .good{color:var(--sage)}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:5px;padding:7px 11px;border:1px solid #594638;border-radius:7px;background:var(--raised);color:var(--ink);text-decoration:none;font-size:13px;white-space:normal}.btn:hover{border-color:#a96c50;background:#3a2c22}.btn.primary{background:var(--hot);border-color:var(--hot);color:#26160e;font-weight:700}.btn.primary:hover{background:#ffb18f}.btn:disabled{opacity:.54;cursor:wait}.tabs{border-bottom:1px solid var(--line);margin-bottom:13px;gap:4px}.tab{padding:8px 10px;border:0;border-bottom:2px solid transparent;background:none;color:var(--muted);font-size:13px}.tab:hover,.tab[aria-pressed=true]{color:var(--accent);border-bottom-color:var(--hot)}.pick{display:block;width:100%;text-align:left;border:1px solid var(--line);border-radius:8px;background:var(--rail);color:var(--ink);padding:9px 11px}.pick:hover,.pick[aria-pressed=true]{background:#36281f;border-color:#9c674b}.pick small{display:block;margin-top:3px}.badge{display:inline-flex;padding:2px 7px;border-radius:6px;background:#392b23;color:var(--accent);font-size:11px;white-space:nowrap;vertical-align:middle}.badge.ok{background:#273629;color:var(--sage)}.badge.warn{background:#3e301e;color:var(--amber)}.badge.bad{background:#432c27;color:var(--red)}.badge.info{background:#263440;color:var(--blue)}
+label{display:grid;gap:5px;color:var(--muted);font-size:12px}input,select,textarea{width:100%;color:var(--ink);background:var(--rail);border:1px solid #5a4639;border-radius:7px;padding:8px 10px;min-width:0}textarea{resize:vertical}input[type=checkbox]{width:auto;accent-color:var(--hot)}.check{display:flex;align-items:center;gap:7px}.search{flex:1;max-width:420px}.note{border-left:2px solid #b77754;padding:8px 11px;background:#2c211a;color:#ecd1c0;font-size:13px}.status-line{color:var(--accent);min-height:1.5em;font-size:13px}.entries{display:grid;gap:0}.entry{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:9px 0;border-bottom:1px solid var(--line)}.entry:last-child{border-bottom:0}.entry small{display:block}.entry>.mono{font-size:12px}.table-wrap{overflow:auto}table{border-collapse:collapse;width:100%;text-align:left}th,td{padding:9px 8px;border-bottom:1px solid var(--line);vertical-align:top}th{font-size:12px;color:var(--muted);font-weight:600}tr:last-child td{border-bottom:0}.steps{list-style:none;display:flex;gap:7px;padding:0;margin:0;flex-wrap:wrap}.steps li{flex:1;min-width:100px;padding:7px 8px;border-top:2px solid #584235;color:var(--muted);font-size:12px}.steps li.done{border-color:#82ac83;color:var(--sage)}.steps li.active{border-color:var(--hot);color:var(--accent)}
+.chart{height:204px;display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:clamp(3px,2vw,22px);align-items:end;padding:10px 5px 0;background:repeating-linear-gradient(to top,transparent 0 41px,#3b3028 42px 43px,transparent 44px 47px);border-bottom:1px solid var(--line)}.bar{display:flex;flex-direction:column;justify-content:flex-end;align-items:center;gap:6px;height:100%;min-width:0}.bar i{width:min(42px,78%);height:var(--bar);border-radius:5px 5px 0 0;background:linear-gradient(#ffc7a8,#ad5c3e)}.bar b{font:11px var(--mono);color:var(--accent)}.bar small,.bar b{white-space:nowrap}.track{height:5px;border-radius:4px;overflow:hidden;background:#47362d}.track i{height:100%;display:block;background:var(--hot)}.bubble{padding:13px;border:1px solid var(--line);border-radius:9px;background:var(--rail);overflow-wrap:anywhere}.bubble.mine{margin-left:12%;background:#3b2a21;border-color:#604335}.bubble p{margin-top:5px}.bubble ul,.panel ul:not(.steps),.panel ol:not(.steps){padding-left:19px;margin:7px 0}.proof{padding:13px;border:1px dashed #84624e;border-radius:8px;background:var(--rail)}.design-board{padding:22px 14px;background:radial-gradient(circle at center,#463329 0,#251d18 75%);border:1px solid var(--line);border-radius:9px}.design-card{max-width:430px;margin:auto;padding:14px;border-radius:9px;background:#f8f3ef;color:#30231c;font-size:12px}.design-card .muted{color:#634f43}.design-card .entry{border-color:#decec3}.design-card .selection{outline:2px solid #a95334;outline-offset:2px}.design-card .btn{border-color:#976348;background:#924926;color:white}.node-list button{margin-bottom:5px}.node-list button:nth-child(n+2){padding-left:18px}.node-list button:nth-child(n+4){padding-left:29px}.category{grid-column:1/-1;font-size:15px;color:var(--muted);margin-top:12px}.catalog-card{min-height:133px;display:grid;gap:7px;text-decoration:none;color:var(--ink)}.catalog-card:hover{border-color:#9c674b;background:var(--raised)}.catalog-card p{color:var(--muted);font-size:13px}.catalog-card .arrow{color:var(--accent);margin-left:auto}
+details{border-top:1px solid var(--line);padding-top:9px}summary{color:var(--accent);font-size:13px}details>*:not(summary){margin-top:9px}.sample-actions{margin-top:14px}.empty{padding:16px;color:var(--muted);border:1px dashed var(--line);border-radius:8px}footer{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;border-top:1px solid var(--line);margin-top:24px;padding-top:12px;font-size:12px;color:var(--muted)}dialog{width:min(540px,calc(100% - 32px));padding:20px;border:1px solid #805b46;border-radius:12px;background:var(--panel);color:var(--ink)}dialog::backdrop{background:#100c0acc}
+@media(max-width:1010px){.three{grid-template-columns:minmax(170px,.66fr) minmax(0,1.45fr)}.three>.aux{grid-column:1/-1}.four{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:700px){.heading{align-items:flex-start;flex-direction:column;padding-top:21px}.two,.split,.three,.even{grid-template-columns:minmax(0,1fr)}.panel{padding:13px}.layout-row{flex-wrap:wrap}.top-inner{padding:12px 16px}.chart{height:160px}.bar b{font-size:9px}.right{margin-left:0}.entry{overflow-wrap:anywhere}}
+.panel.toolbar{align-items:flex-end}.content-inspector{grid-template-columns:minmax(0,1.7fr) minmax(210px,1fr)}.toolbar>.row{margin-bottom:1px}@media(max-width:980px){.content-inspector{grid-template-columns:minmax(0,1fr)}}
+</style></head>
+<body><header class="top"><div class="top-inner"><a class="brand" href="index.html"><span class="mark" aria-hidden="true">◉</span> PULSE / 模块重构评审</a><div class="top-tools"><small>交互原型 · 模拟数据</small><a href="index.html">全部模块</a><a href="selftest-plan.md">重构方案</a></div></div></header>
+<main class="wrap"><div class="heading"><div><h1>自测</h1><p>按用例、需求与设计筛查判定及证据。</p></div></div>
+<div class="grid four"><div class="tile metric"><small>验收项目</small><strong>4</strong><small>来自 3 类材料</small></div><div class="tile metric"><small>通过</small><strong>2</strong><small>已有依据</small></div><div class="tile metric"><small>不通过</small><strong>1</strong><small>需要修复</small></div><div class="tile metric"><small>无法判断</small><strong>1</strong><small>缺少环境或证据</small></div></div><div class="grid two vspace"><section class="panel "><header class="panel-head"><h2>逐项判定</h2></header><div data-filter-zone><div class="tabs" role="group" aria-label="筛选"><button class="tab" type="button" data-filter="all" aria-pressed="true">全部</button><button class="tab" type="button" data-filter="bad" aria-pressed="false">不通过</button><button class="tab" type="button" data-filter="pending" aria-pressed="false">无法判断</button><button class="tab" type="button" data-filter="ok" aria-pressed="false">通过</button></div><div class="stack"><div class="tile" data-item="ok"><div class="layout-row"><div><small>用例</small><h3>返回列表保留筛选</h3></div><span class="badge ok">通过</span></div><p class="muted">回到列表后显示处理中。</p><details><summary>查看证据</summary><p class=proof>示例日志 · 过滤值 pending</p></details></div><div class="tile" data-item="bad"><div class="layout-row"><div><small>需求</small><h3>部分成功仅保留失败项</h3></div><span class="badge bad">不通过</span></div><p class="muted">实际清除了全部选中项。</p><details><summary>查看证据</summary><p class=proof>示例日志 · 失败项 A-102 仍需重试</p></details></div><div class="tile" data-item="pending"><div class="layout-row"><div><small>设计</small><h3>窄屏下操作栏不遮挡</h3></div><span class="badge warn">无法判断</span></div><p class="muted">环境未配置窄屏验收地址。</p><details><summary>查看证据</summary><p class=proof>无页面截图</p></details></div><div class="tile" data-item="ok"><div class="layout-row"><div><small>设计</small><h3>批量操作文案</h3></div><span class="badge ok">通过</span></div><p class="muted">可见文案为「批量通过」。</p><details><summary>查看证据</summary><p class=proof>示例文本记录 · 操作区</p></details></div><p class="empty" data-empty hidden>当前筛选没有结果。</p></div></div></section><section class="panel "><header class="panel-head"><h2>来源与环境</h2><small>最近一轮 · 示例数据</small></header><div class="entry"><div><b>验收环境</b><small>approval-preview.example.test</small></div></div><div class="entry"><div><b>用例文档</b><small>approval-smoke.md</small></div></div><div class="entry"><div><b>需求摘要</b><small>批量审批验收条件</small></div></div><div class="entry"><div><b>设计范围</b><small>审批操作栏 · 桌面与窄屏</small></div></div></section></div>
+<footer><span>本页操作仅更新演示状态。</span><a href="index.html">全部模块</a><a href="selftest-plan.md">重构方案</a></footer></main>
+<script>const live = document.querySelector('[data-live]');
+
+function announce(message) {
+  if (live) live.textContent = message;
+}
+
+function openView(button) {
+  const group = button.closest('[data-switch]');
+  const view = button.dataset.view;
+  for (const item of group.querySelectorAll('[data-view]')) {
+    if (item.closest('[data-switch]') !== group) continue;
+    item.setAttribute('aria-pressed', String(item === button));
+  }
+  for (const panel of group.querySelectorAll('[data-screen]')) {
+    if (panel.closest('[data-switch]') !== group) continue;
+    panel.hidden = panel.dataset.screen !== view;
+  }
+}
+
+for (const button of document.querySelectorAll('[data-view]')) {
+  button.addEventListener('click', () => openView(button));
+}
+
+for (const button of document.querySelectorAll('[data-jump]')) {
+  button.addEventListener('click', () => {
+    const target = document.getElementById(button.dataset.jump);
+    target.click();
+    target.focus();
+  });
+}
+
+for (const form of document.querySelectorAll('[data-run]')) {
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const submit = event.submitter;
+    const destination = document.getElementById(submit?.dataset.jumpAfter || form.dataset.run);
+    const label = submit.textContent;
+    submit.disabled = true;
+    submit.textContent = '处理中…';
+    announce('正在演示运行。');
+    setTimeout(() => {
+      submit.disabled = false;
+      submit.textContent = label;
+      destination.click();
+      announce(submit.dataset.message || form.dataset.message || '示例结果已更新。');
+    }, 380);
+  });
+}
+
+for (const area of document.querySelectorAll('[data-filter-zone]')) {
+  const input = area.querySelector('[data-search]');
+  const buttons = [...area.querySelectorAll('[data-filter]')];
+  const empty = area.querySelector('[data-empty]');
+
+  function filterRows() {
+    const rows = [...area.querySelectorAll('[data-item]')];
+    const query = input?.value.trim().toLowerCase() || '';
+    const category = buttons.find((button) => button.getAttribute('aria-pressed') === 'true')?.dataset.filter || 'all';
+    for (const row of rows) {
+      row.hidden = (category !== 'all' && row.dataset.item !== category) || !row.textContent.toLowerCase().includes(query);
+    }
+    empty.hidden = rows.some((row) => !row.hidden);
+  }
+
+  input?.addEventListener('input', filterRows);
+  for (const button of buttons) {
+    button.addEventListener('click', () => {
+      for (const option of buttons) option.setAttribute('aria-pressed', String(option === button));
+      filterRows();
+    });
+  }
+}
+
+for (const opener of document.querySelectorAll('[data-dialog]')) {
+  opener.addEventListener('click', () => document.getElementById(opener.dataset.dialog).showModal());
+}
+
+const chat = document.querySelector('[data-chat]');
+if (chat) {
+  chat.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const field = chat.querySelector('textarea');
+    const text = field.value.trim();
+    if (!text) return;
+    const thread = document.getElementById('live-thread');
+    const user = document.createElement('p');
+    user.className = 'bubble mine';
+    user.textContent = text;
+    const answer = document.createElement('p');
+    answer.className = 'bubble';
+    answer.textContent = '示例回复：先核对列表筛选参数的解析与回填，再检查请求发出前的状态。可在右侧打开相关线索。';
+    thread.append(user, answer);
+    field.value = '';
+    announce('已添加一轮示例对话。');
+  });
+}
+
+const settings = document.querySelector('[data-config-form]');
+if (settings) {
+  const saved = document.getElementById('saved-repo');
+  const field = settings.elements.repo;
+  const notice = document.getElementById('config-change');
+  field.addEventListener('input', () => {
+    notice.textContent = field.value === saved.textContent ? '无待保存修改' : '有待保存修改';
+  });
+  settings.addEventListener('submit', (event) => {
+    event.preventDefault();
+    saved.textContent = field.value;
+    notice.textContent = '无待保存修改';
+    announce('示例配置已更新。');
+  });
+}
+
+const resource = document.querySelector('[data-resource-form]');
+if (resource) {
+  resource.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const row = document.createElement('article');
+    row.className = 'tile';
+    row.dataset.item = resource.elements.category.value;
+    const title = document.createElement('h3');
+    title.textContent = resource.elements.label.value;
+    const url = document.createElement('small');
+    url.className = 'mono';
+    url.textContent = resource.elements.url.value;
+    row.append(title, url);
+    const list = document.getElementById('new-resources');
+    list.append(row);
+    const filters = list.closest('[data-filter-zone]');
+    filters.querySelector('[data-search]').value = '';
+    filters.querySelector(`[data-filter="${row.dataset.item}"]`).click();
+    resource.closest('dialog').close();
+    resource.reset();
+    announce('已添加演示链接。');
+  });
+}
+</script>
+</body></html>

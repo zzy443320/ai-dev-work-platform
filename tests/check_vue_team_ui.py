@@ -112,7 +112,9 @@ def run(base: str, *, errors: list) -> None:
         page = browser.new_page(viewport={"width": 1600, "height": 1000})
         page.on("pageerror", lambda e: errors.append(f"pageerror: {e}"))
         page.on("dialog", lambda d: d.accept())
-        page.goto(base + "/", wait_until="networkidle")
+        # `?view=classic`：`/` 的默认入口已是图谱工作台（Atlas），本文件断言的是
+        # 经典层的 #pane-* 结构。用例必须显式声明测哪一层，不能依赖默认值。
+        page.goto(base + "/?view=classic", wait_until="networkidle")
         page.wait_for_timeout(900)
 
         # ── 页签存在且能切过去 ──
@@ -207,6 +209,8 @@ def run(base: str, *, errors: list) -> None:
         page.fill("#team-task",
                   "把 src/views 下的列表页统一迁移到新表格组件，接口调用改到 src/api/v2，"
                   "页面路由与查询参数保持不变。")
+        if not page.is_visible('#btn-team-run'):
+            page.get_by_role('button', name='新建作业', exact=True).click()
         page.click("#btn-team-run")
         # 跑动中参数区必须**定格**：后端按启动时的参数开跑，界面上那份表单
         # 再可编辑就是骗人（改版前靠抽屉自动收起掩盖了这点）。

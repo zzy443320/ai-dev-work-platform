@@ -747,8 +747,17 @@ def build_prompt(messages: List[Dict], user_text: str, budget_chars: int = MAX_H
 # DeepSeek 系模型有内置的私有工具调用模板（DSML），偶尔会把训练模板直接泄漏进正文，
 # 例如：<｜｜DSML｜｜ calls> ... </｜｜DSML｜｜ invoke>。那不是给我们的协议，
 # 整块删掉——不删的话用户会在回答里看到一堆内部标记，且整段解析成工具调用会失败。
+# 但「整段回复就是一块 DSML 模板」时清洗完什么都不剩（2026-10-22 实测：问答连发
+# 多条都变成「（没有产出内容）」且无任何错误提示）——所以删之前先把 invoke 恢复
+# 成工具调用，照常执行，下一轮模型就能带着检索结果正常回答。
 _DSML_TAG_RE = re.compile(r"</?[/｜|]*DSML[^>]*>")
 _DSML_BLOCK_RE = re.compile(r"<[/｜|]*DSML[^>]*>.*?<[/｜|]*DSML[^>]*>", re.S)
+_DSML_INVOKE_RE = re.compile(
+    r"<[^>]*?invoke[^>]*?name=\"([^\"]+)\"[^>]*>(.*?)<[^>]*?/[^>]*?invoke[^>]*>",
+    re.S)
+_DSML_PARAM_RE = re.compile(
+    r"<[^>]*?parameter[^>]*?name=\"([^\"]+)\"([^>]*)>(.*?)"
+    r"<[^>]*?/[^>]*?parameter[^>]*>", re.S)
 
 
 def _strip_dsml(text: str) -> str:
@@ -760,6 +769,46 @@ def _strip_dsml(text: str) -> str:
     if "｜｜DSML｜｜" in text:
         text = "\n".join(l for l in text.splitlines() if "｜｜DSML｜｜" not in l)
     return text.strip()
+
+
+def _dsml_param_value(meta: str, raw: str):
+    """DSML parameter 的 string="false" 表示非字符串（数字等），试着转回真类型。"""
+    if 'string="false"' in meta:
+        try:
+            return json.loads(raw)
+        except Exception:
+            return raw
+    return raw
+
+
+def _dsml_tool_calls(text: str) -> List[Dict]:
+    """从泄漏的 DSML 工具模板里恢复 invoke 调用 → [{tool, arguments}]。
+
+    兼容两种参数形态：单个 `name="arguments"` 的 JSON 整体（历史样本），以及
+    每个 parameter 一个字段的展开形态（2026-10-22 真实样本）。解析不出来就返回
+    空表——调用方对空表的处理是走原有的「无正文」兜底，不会更糟。
+    """
+    if "DSML" not in text or "invoke" not in text:
+        return []
+    calls: List[Dict] = []
+    for m in _DSML_INVOKE_RE.finditer(text):
+        tool = m.group(1).strip()
+        args: Dict = {}
+        for p in _DSML_PARAM_RE.finditer(m.group(2)):
+            pname = p.group(1).strip()
+            raw = p.group(3).strip()
+            if pname == "arguments":
+                try:
+                    obj = json.loads(raw)
+                    if isinstance(obj, dict):
+                        args.update(obj)
+                        continue
+                except Exception:
+                    pass
+            args[pname] = _dsml_param_value(p.group(2), raw)
+        if tool:
+            calls.append({"tool": tool, "arguments": args})
+    return calls
 
 
 def _as_tool_call(text: str) -> Optional[Dict]:
@@ -941,29 +990,43 @@ def run_chat(ai, reader: RepoReader, messages: List[Dict], user_text: str, *,
             return {"reply": "", "tools": tools_used, "patch": None,
                     "error": str(res["error"]), "ai_mode": getattr(ai, "mode", ""),
                     "rounds": rounds}
-        text = _strip_dsml(res.get("text") or "")
+        raw_model_text = res.get("text") or ""
+        text = _strip_dsml(raw_model_text)
 
         call = _as_tool_call(text)
-        if call and rnd < max_rounds:
-            name = call["tool"]
-            args = call["arguments"]
-            emit({"type": "stage", "stage": f"检索仓库：{_tool_label(name, args)}"})
+        # 整段回复就是泄漏的 DSML 工具模板：清洗后变成空串，老逻辑会直接当最终
+        # 回答 → 用户看到「（没有产出内容）」却毫无解释。从模板里把 invoke 恢复
+        # 成工具调用，照常执行。
+        dsml_calls: List[Dict] = []
+        if call is None and not text.strip() and "DSML" in raw_model_text:
+            dsml_calls = _dsml_tool_calls(raw_model_text)
+            if dsml_calls:
+                emit({"type": "stage",
+                      "stage": "模型把工具调用写成了内部模板（DSML 泄漏），已恢复执行"})
+        if (call or dsml_calls) and rnd < max_rounds:
             spec_names = {t["name"] for t in specs}
-            if name not in spec_names:
-                result = (f"[错误] 工具 {name!r} 不在可用列表里，"
-                          f"只能用：{', '.join(sorted(spec_names))}")
-            elif any(name == t["name"] for t in TOOL_SPECS):
-                result = reader.call(name, args)
-            else:
-                try:
-                    result = str(extra_executor(name, args)) if extra_executor else "[错误] 该工具不可用"
-                except Exception as e:
-                    result = f"[工具执行异常] {name}: {e}"
-            result = _clip(result, MAX_TOOL_TEXT)
-            tools_used.append({"name": name, "arguments": args, "chars": len(result)})
-            emit({"type": "tool", "tool": name, "arguments": args,
-                  "result": result[:1200], "chars": len(result)})
-            notes.append(f"### 工具 {name} {json.dumps(args, ensure_ascii=False)}\n{result}")
+            for one in ([call] if call else dsml_calls):
+                name = one["tool"]
+                args = one["arguments"]
+                emit({"type": "stage",
+                      "stage": f"检索仓库：{_tool_label(name, args)}"})
+                if name not in spec_names:
+                    result = (f"[错误] 工具 {name!r} 不在可用列表里，"
+                              f"只能用：{', '.join(sorted(spec_names))}")
+                elif any(name == t["name"] for t in TOOL_SPECS):
+                    result = reader.call(name, args)
+                else:
+                    try:
+                        result = str(extra_executor(name, args)) if extra_executor else "[错误] 该工具不可用"
+                    except Exception as e:
+                        result = f"[工具执行异常] {name}: {e}"
+                result = _clip(result, MAX_TOOL_TEXT)
+                tools_used.append({"name": name, "arguments": args,
+                                   "chars": len(result)})
+                emit({"type": "tool", "tool": name, "arguments": args,
+                      "result": result[:1200], "chars": len(result)})
+                notes.append(
+                    f"### 工具 {name} {json.dumps(args, ensure_ascii=False)}\n{result}")
             continue
 
         # 没有工具调用 = 本轮就是最终回答
@@ -973,6 +1036,12 @@ def run_chat(ai, reader: RepoReader, messages: List[Dict], user_text: str, *,
     if _as_tool_call(text):
         text = (text + "\n\n（模型在最后一轮仍在请求工具，没有给出正式回答，"
                        "可重试或换个模型。）")
+    elif not text.strip():
+        # 清洗/解析后什么都没剩下还一句不说，用户只会看到「没有产出内容」却不知
+        # 道为什么（2026-10-22 真实反馈）。把可能的原因与出路说清楚。
+        text = ("（模型这一轮没有输出任何正文——大概率是把整段回答写成了内部工具"
+                "模板或被截断。请重试一次；若反复出现，可在配置里换个模型，或关闭"
+                "「允许查仓库」再试。）")
     reply, patch, perr = split_proposal(text)
     if perr:
         emit({"type": "stage", "stage": perr})

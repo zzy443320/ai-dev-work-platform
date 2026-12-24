@@ -10,7 +10,6 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { usePalette } from '../composables/usePalette.js'
 import { useTheme } from '../composables/useTheme.js'
-import { useLayout } from '../composables/useLayout.js'
 import { useDefect } from '../composables/useDefect.js'
 import { useProposalModal } from '../composables/useProposalModal.js'
 import { useFold } from '../composables/useFold.js'
@@ -20,7 +19,6 @@ import { proposalTitle } from '../utils/labels.js'
 
 const { open, hide } = usePalette()
 const { theme, style, styles, toggle: toggleTheme, setStyle } = useTheme()
-const { mode: layoutMode, setMode: setLayoutMode, layouts } = useLayout()
 const { proposals, running, start, loadProposals } = useDefect()
 const { selectInline } = useProposalModal()
 const { isCollapsed, toggleFold } = useFold()
@@ -73,11 +71,6 @@ const COMMANDS = computed(() => {
     { group: '外观', label: configOpen.value ? '收起配置抽屉' : '打开配置抽屉',
       icon: 'settings', keys: ['config', 'drawer', '配置'], hint: '', disabled: false,
       run: () => toggleConfig() },
-    ...layouts.map((l) => ({
-      group: '外观', label: `布局：${l.label}`, icon: 'grid', hint: '',
-      keys: ['layout', l.key, l.label], disabled: layoutMode.value === l.key,
-      run: () => setLayoutMode(l.key),
-    })),
     ...styles.map((s) => ({
       group: '外观', label: `风格：${s.label}`, icon: 'image', hint: '',
       keys: ['style', s.key, s.label], disabled: style.value === s.key,

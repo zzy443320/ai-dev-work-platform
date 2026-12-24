@@ -1,8 +1,7 @@
 // 统计页签的数据层：账本口径来自后端 `/api/usage/report`，这里只做「取 + 存 + 派生」。
 //
 // 三条与旧版 app.js:2791 对齐的行为约束：
-//   1. 失败时清空 USAGE，让各区块回到空态（旧版是把 6 个容器一起写成错误文案；
-//      这里改成状态驱动，模板据 error/buckets 自行渲染，等价但不再手改 DOM）；
+//   1. 刷新失败时保留最近一次成功报告，由页面标记读取失败；
 //   2. 筛选条件（粒度 / 天数）落 localStorage，键名 `usage-gran` / `usage-days` 不变
 //      —— 旧版用户的选择在 /v2 里要能续上；
 //   3. 粒度 / 天数的合法值做白名单校验，localStorage 被手改过也能回落。
@@ -38,6 +37,7 @@ let seq = 0
 async function load() {
   const mine = ++seq
   loading.value = true
+  error.value = ''
   try {
     const data = await api.usageReport(days.value, gran.value)
     if (mine !== seq) return          // 已有更新的请求在路上，丢弃这次结果
@@ -45,7 +45,6 @@ async function load() {
     error.value = ''
   } catch (e) {
     if (mine !== seq) return
-    report.value = null
     error.value = e && e.message ? e.message : String(e)
   } finally {
     if (mine === seq) loading.value = false
@@ -73,10 +72,6 @@ function setDays(d) {
   return load()
 }
 
-/** 图表配色（与旧版 USAGE_PALETTE 逐项一致） */
-const PALETTE = ['var(--primary)', 'var(--primary-2)', '#14b8a6', '#f59e0b',
-  '#0ea5e9', '#f472b6', '#84cc16', '#a855f7']
-
 const totals = computed(() => (report.value && report.value.totals) || {})
 const buckets = computed(() => (report.value && report.value.buckets) || [])
 const kinds = computed(() => (report.value && report.value.kinds) || [])
@@ -102,7 +97,7 @@ const cards = computed(() => {
 export function useUsageReport() {
   return {
     report, loading, error, gran, days, totals, buckets, kinds, models,
-    tasks, recent, kindLabels, cards, PALETTE,
+    tasks, recent, kindLabels, cards,
     load, ensure, setGran, setDays,
   }
 }

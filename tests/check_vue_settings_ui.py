@@ -37,6 +37,7 @@ sys.path.insert(0, str(ROOT))
 
 from playwright.sync_api import sync_playwright      # noqa: E402
 from ui_select import pick_select                    # noqa: E402
+from temp_server import launch_chromium              # noqa: E402
 
 OK, BAD = [], []
 
@@ -175,27 +176,17 @@ def hidden(page, sel: str) -> bool:
 
 
 def open_group(page, key: str) -> None:
-    """点能力卡上的「配置」，把右侧抽屉打开。
-
-    2026-10-14 第四版：配置页是就绪度驾驶舱，9 张卡的编辑控件都收进抽屉，
-    所以要读/操作某一段字段，得先把它那一段打开 —— 顺带也就验了抽屉的接线。
-    """
-    page.click(f'#config-panel .ck-card[data-key="{key}"] .ck-mini.cfg')
-    page.wait_for_function(
-        "() => { const d = document.querySelector('.cfg-drawer');"
-        " return d && !d.classList.contains('hidden') }", timeout=8000)
+    page.click(f'.workspace-config-nav button[data-key="{key}"]')
+    page.wait_for_selector(f'#config-panel .ck-card[data-key="{key}"]')
 
 
 def close_drawer(page) -> None:
-    page.click(".cfg-drawer .cfg-drawer-head .x")
-    page.wait_for_function(
-        "() => { const d = document.querySelector('.cfg-drawer');"
-        " return d && d.classList.contains('hidden') }", timeout=8000)
+    open_group(page, 'repo')
 
 
 def run(base: str, *, errors: list, consoles: list) -> None:
     with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
+        browser = launch_chromium(p)
         page = browser.new_page(viewport={"width": 1600, "height": 1000})
         page.on("pageerror", lambda e: errors.append(f"pageerror: {e}"))
 
@@ -206,7 +197,9 @@ def run(base: str, *, errors: list, consoles: list) -> None:
 
         page.on("console", _on_console)
         page.on("dialog", lambda d: d.accept())
-        page.goto(base + "/", wait_until="networkidle")
+        # `?view=classic`：`/` 的默认入口已是图谱工作台（Atlas），本文件断言的是
+        # 经典层的 #pane-* 结构。用例必须显式声明测哪一层，不能依赖默认值。
+        page.goto(base + "/?view=classic", wait_until="networkidle")
         page.wait_for_timeout(900)
 
         # ── 1. 配置抽屉 = 只读摘要（不再有任何可编辑控件） ──
@@ -266,31 +259,21 @@ def run(base: str, *, errors: list, consoles: list) -> None:
         check("8 张能力卡 + 环形就绪度都在",
               fit["cards"] == 8 and fit["ring"], str(fit))
 
-        # 抽屉**常驻 DOM**（只切 .hidden，不是 v-if）：关着的时候字段也还在，
-        # 这就是「hidden 契约」—— 上面的 getElementById 才能一直拿得到全部 cfg-*。
-        dr = page.evaluate("""() => {
-          const d = document.querySelector('.cfg-drawer');
-          const m = document.querySelector('.cfg-mask');
-          return {dom: !!d, hidden: d ? d.classList.contains('hidden') : false,
-                  fieldInDom: !!document.getElementById('cfg-repo-path'),
-                  maskHidden: m ? m.classList.contains('hidden') : false};
-        }""")
-        check("抽屉与遮罩常驻 DOM 且默认关闭",
-              dr["dom"] and dr["hidden"] and dr["maskHidden"] and dr["fieldInDom"], str(dr))
+        check("默认打开仓库分组，其他字段仍保留在 DOM",
+              page.is_visible("#cfg-repo-path") and not page.is_visible("#cfg-ones-url")
+              and bool(page.query_selector("#cfg-ones-url")))
 
         # 点卡的「配置」→ 抽屉打开 → 那一段字段可见、可编辑
         open_group(page, "repo")
-        check("点「配置」打开抽屉、仓库路径可编辑",
+        check("仓库分组可编辑仓库路径",
               page.is_visible("#cfg-repo-path"), "")
         check("仓库路径已回填（mock 仓）",
               page.input_value("#cfg-repo-path").strip().endswith("repo"),
               repr(page.input_value("#cfg-repo-path")))
-        close_drawer(page)
-        check("抽屉可关闭（✕）", hidden(page, ".cfg-drawer"))
 
         # 换一张卡打开：抽屉里装的必须是**被点开的那一段**（不是把九段堆在一起）
         open_group(page, "ones")
-        check("抽屉一次只装被点开的那一段",
+        check("只显示选中分组的字段",
               page.is_visible("#cfg-ones-url") and not page.is_visible("#cfg-repo-path"), "")
         check(f"ONES Base URL 已回填",
               page.input_value("#cfg-ones-url") == "https://ones.example.com",
@@ -314,6 +297,7 @@ def run(base: str, *, errors: list, consoles: list) -> None:
         close_drawer(page)
 
         # ── 2. 闸门预览（显式命令态） ──
+        open_group(page, 'gate')
         gp = page.inner_text("#gate-preview")
         check(f"闸门预览=显式命令态", "逐条真实执行" in gp, repr(gp[:80]))
         check(f"闸门预览列出 type-check",
@@ -324,6 +308,7 @@ def run(base: str, *, errors: list, consoles: list) -> None:
               page.get_attribute("#gate-preview .gate-badge", "class"))
 
         # ── 3. 大模型摘要卡 ──
+        open_group(page, 'ai')
         ais = page.inner_text("#ai-summary")
         check(f"摘要卡=Mock 模式", "Mock 模式" in ais, repr(ais[:60]))
         check(f"摘要卡显示模型名", "mock-model" in ais, repr(ais[:120]))
@@ -499,13 +484,14 @@ def run(base: str, *, errors: list, consoles: list) -> None:
             "() => document.querySelectorAll('#proposals .pcard').length > 0", timeout=30000)
         check(f"提案列表已刷新",
               len(page.query_selector_all("#proposals .pcard")) > 0)
-        # 2026-10-15 改版：点提案卡**直接打开**提案弹窗（右侧检视器整列删除 ——
-        # 弹窗覆盖它的全部能力，留着只是占一屏宽度）。这里验一步到位。
         page.click("#proposals .pcard")
+        page.wait_for_selector('#inspector-panel .ih-title')
+        check('选中提案时先显示行内检视器', hidden(page, '#pmodal'))
+        page.click('#btn-inspect-expand')
         page.wait_for_function(
             "() => { const m = document.querySelector('#pmodal');"
             " return m && !m.classList.contains('hidden') }", timeout=15000)
-        check(f"点提案卡直接打开提案弹窗", not hidden(page, "#pmodal"))
+        check("放大后打开完整提案", not hidden(page, "#pmodal"))
         check(f"弹窗内主操作齐全（采纳 / 拒绝 / 撤销 / 返工）",
               not page.evaluate("""() => ['btn-approve','btn-reject','btn-undo','btn-rework']
                 .filter(id => !document.getElementById(id))"""))

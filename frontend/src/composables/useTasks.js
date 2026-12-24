@@ -12,7 +12,8 @@
 // 站点）和目标仓库里的任意文件，一个 `<img src=x onerror=...>` 就是执行脚本。
 // 其余拼 HTML 的地方（useDefect / proposalRender / useSettings）都是这么做的。
 import { ref, watch } from 'vue'
-import { api, uploadReqAttachment } from '../api/client.js'
+import { api, STREAM_URLS, uploadReqAttachment } from '../api/client.js'
+import { sseConsume } from './useSse.js'
 import { escapeHtml } from '../utils/format.js'
 import { useToast } from './useToast.js'
 import { setRunStatus } from './useRunStatus.js'
@@ -40,7 +41,7 @@ export function useTasks() {
   /** 设计稿内容（拉取成功才有）；reqdev 提交时作为 design 字段发给后端 */
   const figmaDesign = ref('')
   const fetching = ref(false)
-  /** #figma-tree 的 HTML 内容（空 = 走 :empty 占位） */
+  /** #figma-tree 的纯文本（空 = 走 :empty 占位） */
   const figmaTree = ref('')
 
   function setFigmaMode(mode) {
@@ -53,39 +54,44 @@ export function useTasks() {
   })
 
   /** 内嵌看稿「点选读属性」的结果落到设计稿结构区（AI 的输入依据之一）。
-   *  只追加不覆盖：一次会话点多个节点，逐条累积；escapeHtml 走全文转义，
-   *  面板文本是外部站点的内容，不能当 HTML 插进来。 */
+   *  只追加不覆盖：一次会话点多个节点，逐条累积。 */
   function appendFigmaInspection(text) {
     if (!text) return
-    const block = `<div class="log-title">点选读属性 · ${escapeHtml(new Date().toLocaleTimeString())}</div>`
-      + `<div class="log-html">${escapeHtml(text)}</div>`
-    figmaTree.value = figmaTree.value ? figmaTree.value + block : block
+    const block = `点选读属性 · ${new Date().toLocaleTimeString()}\n${text}`
+    figmaTree.value = [figmaTree.value, block].filter(Boolean).join('\n\n')
+    figmaDesign.value = [figmaDesign.value, text].filter(Boolean).join('\n\n')
   }
 
   async function fetchFigma() {
-    if (fetching.value) return
+    if (fetching.value) return null
+    const url = figmaUrl.value.trim()
     fetching.value = true
+    figmaError.value = ''
     try {
       const data = await api.figmaFetch({
-        url: figmaUrl.value.trim(),
+        url,
         token: figmaMode.value === 'token' ? figmaToken.value.trim() : '',
         browser_fallback: figmaMode.value === 'browser',
       })
+      if (figmaUrl.value.trim() !== url) return null
       figmaDesign.value = data.tree || ''
       const head = data.source === 'browser'
         ? `浏览器通道拉取 · 「${data.file_name || ''}」 · 页面可见文本（无图层结构）`
         : `已拉取「${data.file_name || ''}」· 节点「${data.node_name || ''}」· ${data.node_count} 个节点`
-      figmaTree.value = `<div class="log-title">${escapeHtml(head)}`
-        + `${data.truncated ? '（内容过长，已截断）' : ''}</div>`
-        + (data.note ? `<div class="info-note">${escapeHtml(data.note)}</div>` : '')
-        + `<div class="log-html">${escapeHtml(data.tree || '')}</div>`
+      figmaTree.value = [
+        head + (data.truncated ? '（内容过长，已截断）' : ''),
+        data.note, data.tree,
+      ].filter(Boolean).join('\n\n')
       toast(data.source === 'browser' ? '设计稿已通过浏览器通道拉取（结构信息不全）' : '设计稿拉取成功',
         data.source === 'browser' ? 'warn' : 'ok')
+      return data
     } catch (e) {
+      if (figmaUrl.value.trim() !== url) return null
       figmaDesign.value = ''
       figmaTree.value = ''
       figmaError.value = String((e && e.message) || e)
       toast(`Figma 拉取失败: ${e}`, 'err')
+      return null
     } finally {
       fetching.value = false
     }
@@ -95,6 +101,11 @@ export function useTasks() {
 
   // ---- reqdev 表单（默认值来自 /api/params/schema）----
   const figmaUrl = ref('')
+  watch(figmaUrl, () => {
+    figmaDesign.value = ''
+    figmaTree.value = ''
+    figmaError.value = ''
+  })
   const figmaToken = ref('')
   const reqFramework = ref(schemaDefault('reqdev', 'reqFramework', 'React + TypeScript'))
   const reqDesc = ref('')
@@ -185,21 +196,27 @@ export function useTasks() {
   const testLoading = ref(false)
   const testPreview = ref('')
   const testError = ref('')
+  const testPreviewPath = ref('')
 
   async function loadTestFile() {
     const rel = testFile.value.trim()
-    if (!rel) { toast('请先填目标文件路径（相对仓库根）', 'err'); return }
+    if (testLoading.value) return false
+    if (!rel) { toast('请先填目标文件路径（相对仓库根）', 'err'); return false }
     testLoading.value = true
+    testError.value = ''
+    testPreviewPath.value = rel
     try {
       const data = await api.repoFile(rel)
       testError.value = ''
       testPreview.value = `<div class="log-title">${escapeHtml(data.path)}`
         + `${data.truncated ? '（超过 2 万字符已截断）' : ''}</div>`
         + `<div class="log-html">${escapeHtml(data.content || '')}</div>`
+      return true
     } catch (e) {
       testPreview.value = ''
       testError.value = String((e && e.message) || e)
       toast(`读取失败: ${e}`, 'err')
+      return false
     } finally {
       testLoading.value = false
     }
@@ -208,7 +225,8 @@ export function useTasks() {
   // ---- 三大任务运行 ----
   const running = ref(false)
 
-  async function runTask(kind) {
+  async function runTask(kind, onEvent, { figmaSession, signal } = {}) {
+    if (running.value) return null
     let body
     if (kind === 'req') {
       const doc = reqDoc.value.trim()
@@ -242,7 +260,11 @@ export function useTasks() {
         notes: reqNotes.value.trim(),
         title: (req || 'Figma 需求').slice(0, 60),
       }
-      if (!figmaDesign.value && !req) { toast('请先拉取设计稿或填写需求描述', 'err'); return }
+      if (figmaSession) {
+        body.figma_session = figmaSession.id
+        body.figma_url = figmaSession.design_url
+      }
+      if (!figmaSession && !figmaDesign.value && !req) { toast('请先拉取设计稿或填写需求描述', 'err'); return }
     } else if (kind === 'apidebug') {
       const doc = apiDoc.value
       body = {
@@ -263,7 +285,18 @@ export function useTasks() {
     running.value = true
     setRunStatus('AI 生成中…', 'running')
     try {
-      const data = await api.taskRun(body)
+      let data
+      if (kind === 'reqdev' && onEvent) {
+        let error = ''
+        const complete = await sseConsume(STREAM_URLS.reqdev, body, (event) => {
+          if (event.type === 'fatal') error = event.error
+          else onEvent(event)
+        }, signal)
+        if (error || !complete?.result) throw new Error(error || '生成流提前结束')
+        data = complete.result
+      } else {
+        data = await api.taskRun(body)
+      }
       // 需求开发的分诊结论留在本页展示（切页签回来还在）；
       // 其余模块没有这几项，保持 null。带上产出物 id，「查看产出物」才有目标。
       if (kind === 'req') {
@@ -277,9 +310,15 @@ export function useTasks() {
         toast('产出物已生成，请在下方审阅后采纳', 'ok')
       }
       await Promise.all([loadArtifacts(kind), loadHealth()])
+      return data
     } catch (e) {
+      if (signal?.aborted) {
+        setRunStatus('已停止等待生成', '')
+        return { cancelled: true }
+      }
       setRunStatus('任务失败', 'error')
       toast(`任务失败: ${e}`, 'err')
+      return { error: e?.message || String(e) }
     } finally {
       running.value = false
     }
@@ -341,7 +380,7 @@ export function useTasks() {
     // apidebug
     apiDoc, apiBase, apiFramework, apiContext, apiNotes,
     // codetest
-    testFile, testFramework, testFocus, testLoading, testPreview, testError, loadTestFile,
+    testFile, testFramework, testFocus, testLoading, testPreview, testError, testPreviewPath, loadTestFile,
     // 运行
     running, runTask,
   }

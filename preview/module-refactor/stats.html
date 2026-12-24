@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>统计 · 模块重构评审</title>
+<style>:root{color-scheme:dark;--bg:#171411;--panel:#211b17;--raised:#2a221c;--rail:#1c1714;--line:#44362d;--soft:#34271f;--ink:#faeee4;--muted:#bfa99a;--accent:#ffb38c;--hot:#ff9569;--sage:#a7d6ab;--amber:#f8ce85;--red:#ffaaa1;--blue:#9ec9ec;--mono:"Cascadia Mono",Consolas,monospace;font-family:"Segoe UI","Microsoft YaHei",sans-serif}
+*,*::before,*::after{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font-size:14px;line-height:1.5}button,input,textarea,select{font:inherit}button,a,input,textarea,select,summary{outline-offset:4px}:focus-visible{outline:2px solid var(--accent)}button,summary{cursor:pointer}a{color:var(--accent);text-underline-offset:4px}p{margin:0}h1,h2,h3{margin:0;line-height:1.25}h1{font-size:clamp(29px,4vw,46px);letter-spacing:-.04em;font-weight:690}h2{font-size:17px;font-weight:650}h3{font-size:14px;font-weight:650}small,.muted{color:var(--muted);font-size:12px}[hidden]{display:none!important}strong,b{font-weight:650}code,pre,.mono{font-family:var(--mono);overflow-wrap:anywhere}pre{white-space:pre-wrap;margin:0;padding:16px;border:1px solid var(--line);border-radius:8px;background:#171412;color:#ecd4c4;font-size:12px;line-height:1.65}ins,del{display:block;text-decoration:none;padding:1px 5px;border-radius:3px}ins{background:#213024;color:#b9dfb9}del{background:#3b2420;color:#ffbab1}
+.top{border-bottom:1px solid var(--line);background:var(--rail)}.top-inner{max-width:1380px;margin:auto;padding:14px clamp(16px,4vw,54px);display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px}.brand{display:inline-flex;align-items:center;gap:9px;color:var(--ink);text-decoration:none;font-size:13px;font-weight:650}.mark{width:25px;height:25px;display:grid;place-items:center;border:1px solid #79513d;border-radius:7px;background:#39271e;color:var(--accent);font-size:17px}.top-tools,.row,.tabs,.toolbar{display:flex;align-items:center;flex-wrap:wrap;gap:8px}.top-tools a{font-size:12px}.top-tools small{border-right:1px solid var(--line);padding-right:12px}.wrap{max-width:1380px;margin:auto;padding:0 clamp(16px,4vw,54px) 42px}.heading{display:flex;justify-content:space-between;align-items:flex-end;gap:16px;padding:29px 0 21px;border-bottom:1px solid var(--line);margin-bottom:16px}.heading p{color:var(--muted);margin-top:7px}.toolbar{margin:0 0 14px}.spread{justify-content:space-between}.right{margin-left:auto}
+.panel{padding:17px;border:1px solid var(--line);border-radius:12px;background:var(--panel);min-width:0}.panel>h2,.panel-head{margin-bottom:14px}.panel-head small{display:block;margin-top:4px}.divider{border-top:1px solid var(--line);margin-top:13px;padding-top:13px}.grid{display:grid;gap:14px;align-items:start}.two{grid-template-columns:minmax(0,1fr) minmax(0,.86fr)}.split{grid-template-columns:minmax(215px,.54fr) minmax(0,1.46fr)}.three{grid-template-columns:minmax(170px,.63fr) minmax(0,1.42fr) minmax(205px,.68fr)}.even{grid-template-columns:repeat(3,minmax(0,1fr))}.four{grid-template-columns:repeat(4,minmax(0,1fr))}.stack{display:grid;gap:10px;min-width:0}.vspace{margin-top:14px}.layout-row{display:flex;justify-content:space-between;align-items:flex-start;gap:10px}.tile{padding:13px 14px;border:1px solid var(--line);border-radius:9px;background:var(--raised);min-width:0}.tile p,.tile small{display:block;margin-top:5px}.target{background:linear-gradient(135deg,#38271e,var(--panel) 54%);border-color:#79513d}.metric strong{display:block;font:650 clamp(20px,3vw,31px)/1.4 var(--mono);letter-spacing:-.06em}.metric small{display:block}.metric .good{color:var(--sage)}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:5px;padding:7px 11px;border:1px solid #594638;border-radius:7px;background:var(--raised);color:var(--ink);text-decoration:none;font-size:13px;white-space:normal}.btn:hover{border-color:#a96c50;background:#3a2c22}.btn.primary{background:var(--hot);border-color:var(--hot);color:#26160e;font-weight:700}.btn.primary:hover{background:#ffb18f}.btn:disabled{opacity:.54;cursor:wait}.tabs{border-bottom:1px solid var(--line);margin-bottom:13px;gap:4px}.tab{padding:8px 10px;border:0;border-bottom:2px solid transparent;background:none;color:var(--muted);font-size:13px}.tab:hover,.tab[aria-pressed=true]{color:var(--accent);border-bottom-color:var(--hot)}.pick{display:block;width:100%;text-align:left;border:1px solid var(--line);border-radius:8px;background:var(--rail);color:var(--ink);padding:9px 11px}.pick:hover,.pick[aria-pressed=true]{background:#36281f;border-color:#9c674b}.pick small{display:block;margin-top:3px}.badge{display:inline-flex;padding:2px 7px;border-radius:6px;background:#392b23;color:var(--accent);font-size:11px;white-space:nowrap;vertical-align:middle}.badge.ok{background:#273629;color:var(--sage)}.badge.warn{background:#3e301e;color:var(--amber)}.badge.bad{background:#432c27;color:var(--red)}.badge.info{background:#263440;color:var(--blue)}
+label{display:grid;gap:5px;color:var(--muted);font-size:12px}input,select,textarea{width:100%;color:var(--ink);background:var(--rail);border:1px solid #5a4639;border-radius:7px;padding:8px 10px;min-width:0}textarea{resize:vertical}input[type=checkbox]{width:auto;accent-color:var(--hot)}.check{display:flex;align-items:center;gap:7px}.search{flex:1;max-width:420px}.note{border-left:2px solid #b77754;padding:8px 11px;background:#2c211a;color:#ecd1c0;font-size:13px}.status-line{color:var(--accent);min-height:1.5em;font-size:13px}.entries{display:grid;gap:0}.entry{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:9px 0;border-bottom:1px solid var(--line)}.entry:last-child{border-bottom:0}.entry small{display:block}.entry>.mono{font-size:12px}.table-wrap{overflow:auto}table{border-collapse:collapse;width:100%;text-align:left}th,td{padding:9px 8px;border-bottom:1px solid var(--line);vertical-align:top}th{font-size:12px;color:var(--muted);font-weight:600}tr:last-child td{border-bottom:0}.steps{list-style:none;display:flex;gap:7px;padding:0;margin:0;flex-wrap:wrap}.steps li{flex:1;min-width:100px;padding:7px 8px;border-top:2px solid #584235;color:var(--muted);font-size:12px}.steps li.done{border-color:#82ac83;color:var(--sage)}.steps li.active{border-color:var(--hot);color:var(--accent)}
+.chart{height:204px;display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:clamp(3px,2vw,22px);align-items:end;padding:10px 5px 0;background:repeating-linear-gradient(to top,transparent 0 41px,#3b3028 42px 43px,transparent 44px 47px);border-bottom:1px solid var(--line)}.bar{display:flex;flex-direction:column;justify-content:flex-end;align-items:center;gap:6px;height:100%;min-width:0}.bar i{width:min(42px,78%);height:var(--bar);border-radius:5px 5px 0 0;background:linear-gradient(#ffc7a8,#ad5c3e)}.bar b{font:11px var(--mono);color:var(--accent)}.bar small,.bar b{white-space:nowrap}.track{height:5px;border-radius:4px;overflow:hidden;background:#47362d}.track i{height:100%;display:block;background:var(--hot)}.bubble{padding:13px;border:1px solid var(--line);border-radius:9px;background:var(--rail);overflow-wrap:anywhere}.bubble.mine{margin-left:12%;background:#3b2a21;border-color:#604335}.bubble p{margin-top:5px}.bubble ul,.panel ul:not(.steps),.panel ol:not(.steps){padding-left:19px;margin:7px 0}.proof{padding:13px;border:1px dashed #84624e;border-radius:8px;background:var(--rail)}.design-board{padding:22px 14px;background:radial-gradient(circle at center,#463329 0,#251d18 75%);border:1px solid var(--line);border-radius:9px}.design-card{max-width:430px;margin:auto;padding:14px;border-radius:9px;background:#f8f3ef;color:#30231c;font-size:12px}.design-card .muted{color:#634f43}.design-card .entry{border-color:#decec3}.design-card .selection{outline:2px solid #a95334;outline-offset:2px}.design-card .btn{border-color:#976348;background:#924926;color:white}.node-list button{margin-bottom:5px}.node-list button:nth-child(n+2){padding-left:18px}.node-list button:nth-child(n+4){padding-left:29px}.category{grid-column:1/-1;font-size:15px;color:var(--muted);margin-top:12px}.catalog-card{min-height:133px;display:grid;gap:7px;text-decoration:none;color:var(--ink)}.catalog-card:hover{border-color:#9c674b;background:var(--raised)}.catalog-card p{color:var(--muted);font-size:13px}.catalog-card .arrow{color:var(--accent);margin-left:auto}
+details{border-top:1px solid var(--line);padding-top:9px}summary{color:var(--accent);font-size:13px}details>*:not(summary){margin-top:9px}.sample-actions{margin-top:14px}.empty{padding:16px;color:var(--muted);border:1px dashed var(--line);border-radius:8px}footer{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;border-top:1px solid var(--line);margin-top:24px;padding-top:12px;font-size:12px;color:var(--muted)}dialog{width:min(540px,calc(100% - 32px));padding:20px;border:1px solid #805b46;border-radius:12px;background:var(--panel);color:var(--ink)}dialog::backdrop{background:#100c0acc}
+@media(max-width:1010px){.three{grid-template-columns:minmax(170px,.66fr) minmax(0,1.45fr)}.three>.aux{grid-column:1/-1}.four{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:700px){.heading{align-items:flex-start;flex-direction:column;padding-top:21px}.two,.split,.three,.even{grid-template-columns:minmax(0,1fr)}.panel{padding:13px}.layout-row{flex-wrap:wrap}.top-inner{padding:12px 16px}.chart{height:160px}.bar b{font-size:9px}.right{margin-left:0}.entry{overflow-wrap:anywhere}}
+.panel.toolbar{align-items:flex-end}.content-inspector{grid-template-columns:minmax(0,1.7fr) minmax(210px,1fr)}.toolbar>.row{margin-bottom:1px}@media(max-width:980px){.content-inspector{grid-template-columns:minmax(0,1fr)}}
+</style></head>
+<body><header class="top"><div class="top-inner"><a class="brand" href="index.html"><span class="mark" aria-hidden="true">◉</span> PULSE / 模块重构评审</a><div class="top-tools"><small>交互原型 · 模拟数据</small><a href="index.html">全部模块</a><a href="stats-plan.md">重构方案</a></div></div></header>
+<main class="wrap"><div class="heading"><div><h1>统计</h1><p>看用量趋势，追到任务和模型。</p></div></div>
+<div data-switch><div class="tabs" role="group" aria-label="统计时间范围"><button class="tab" type="button" id="week-show" data-view="week" aria-pressed="true" aria-controls="week-screen">近 7 天</button><button class="tab" type="button" id="month-show" data-view="month" aria-pressed="false" aria-controls="month-screen">近 30 天</button></div><section id="week-screen" data-screen="week" aria-labelledby="week-show"><div class="grid four"><div class="tile metric"><small>调用次数</small><strong>124</strong><small>当前区间</small></div><div class="tile metric"><small>Token 用量</small><strong>1.84M</strong><small>输入 + 输出</small></div><div class="tile metric"><small>成功率</small><strong>97.6%</strong><small>成功 / 总次数</small></div><div class="tile metric"><small>平均耗时</small><strong>3.4s</strong><small>每次模型调用</small></div></div><div class="grid two vspace"><section class="panel "><header class="panel-head"><h2>Token 趋势</h2><small>单位为千 token</small></header><div class="chart" role="img" aria-label="Token 用量走势：12/12 160k, 12/13 208k, 12/14 174k, 12/15 385k, 12/16 263k, 12/17 312k, 12/18 338k"><div class="bar"><b>160k</b><i style="--bar:32%"></i><small>12/12</small></div><div class="bar"><b>208k</b><i style="--bar:42%"></i><small>12/13</small></div><div class="bar"><b>174k</b><i style="--bar:35%"></i><small>12/14</small></div><div class="bar"><b>385k</b><i style="--bar:78%"></i><small>12/15</small></div><div class="bar"><b>263k</b><i style="--bar:53%"></i><small>12/16</small></div><div class="bar"><b>312k</b><i style="--bar:63%"></i><small>12/17</small></div><div class="bar"><b>338k</b><i style="--bar:68%"></i><small>12/18</small></div></div></section><section class="panel "><header class="panel-head"><h2>用量归因</h2></header><div data-switch><div class="tabs" role="group" aria-label="归因维度"><button class="tab" type="button" id="week-module-show" data-view="week-module" aria-pressed="true" aria-controls="week-module-screen">按模块</button><button class="tab" type="button" id="week-model-show" data-view="week-model" aria-pressed="false" aria-controls="week-model-screen">按模型</button></div><section id="week-module-screen" data-screen="week-module" aria-labelledby="week-module-show"><div class="stack"><div class="stack"><div class="layout-row"><b>缺陷修复</b><span class="mono">48%</span></div><div class="track"><i style="width:48%"></i></div></div><div class="stack"><div class="layout-row"><b>需求开发</b><span class="mono">30%</span></div><div class="track"><i style="width:30%"></i></div></div><div class="stack"><div class="layout-row"><b>其他</b><span class="mono">22%</span></div><div class="track"><i style="width:22%"></i></div></div></div></section><section id="week-model-screen" data-screen="week-model" aria-labelledby="week-model-show" hidden><div class="stack"><div class="stack"><div class="layout-row"><b>模型 A</b><span class="mono">64%</span></div><div class="track"><i style="width:64%"></i></div></div><div class="stack"><div class="layout-row"><b>模型 B</b><span class="mono">36%</span></div><div class="track"><i style="width:36%"></i></div></div></div></section></div></section></div><section class="panel vspace"><header class="panel-head"><h2>调用样本</h2></header><div class="table-wrap"><table><thead><tr><th scope="col">时间</th><th scope="col">模块</th><th scope="col">Token</th><th scope="col">耗时</th><th scope="col">结果</th></tr></thead><tbody><tr><td>12/18 14:42</td><td>缺陷修复</td><td>88,420</td><td>3.8s</td><td><span class="badge ok">成功</span></td></tr><tr><td>12/17 16:19</td><td>Figma 转代码</td><td>41,112</td><td>4.6s</td><td><span class="badge ok">成功</span></td></tr><tr><td>12/17 14:08</td><td>问答</td><td>1,822</td><td>2.3s</td><td><span class="badge bad">失败</span></td></tr></tbody></table></div></section></section><section id="month-screen" data-screen="month" aria-labelledby="month-show" hidden><div class="grid four"><div class="tile metric"><small>调用次数</small><strong>463</strong><small>当前区间</small></div><div class="tile metric"><small>Token 用量</small><strong>6.82M</strong><small>输入 + 输出</small></div><div class="tile metric"><small>成功率</small><strong>96.8%</strong><small>成功 / 总次数</small></div><div class="tile metric"><small>平均耗时</small><strong>3.9s</strong><small>每次模型调用</small></div></div><div class="grid two vspace"><section class="panel "><header class="panel-head"><h2>Token 趋势</h2><small>单位为千 token</small></header><div class="chart" role="img" aria-label="Token 用量走势：11/19 480k, 11/24 853k, 11/29 795k, 12/04 1002k, 12/09 1190k, 12/14 1130k, 12/18 1370k"><div class="bar"><b>480k</b><i style="--bar:27%"></i><small>11/19</small></div><div class="bar"><b>853k</b><i style="--bar:49%"></i><small>11/24</small></div><div class="bar"><b>795k</b><i style="--bar:45%"></i><small>11/29</small></div><div class="bar"><b>1002k</b><i style="--bar:57%"></i><small>12/04</small></div><div class="bar"><b>1190k</b><i style="--bar:68%"></i><small>12/09</small></div><div class="bar"><b>1130k</b><i style="--bar:64%"></i><small>12/14</small></div><div class="bar"><b>1370k</b><i style="--bar:78%"></i><small>12/18</small></div></div></section><section class="panel "><header class="panel-head"><h2>用量归因</h2></header><div data-switch><div class="tabs" role="group" aria-label="归因维度"><button class="tab" type="button" id="month-module-show" data-view="month-module" aria-pressed="true" aria-controls="month-module-screen">按模块</button><button class="tab" type="button" id="month-model-show" data-view="month-model" aria-pressed="false" aria-controls="month-model-screen">按模型</button></div><section id="month-module-screen" data-screen="month-module" aria-labelledby="month-module-show"><div class="stack"><div class="stack"><div class="layout-row"><b>缺陷修复</b><span class="mono">41%</span></div><div class="track"><i style="width:41%"></i></div></div><div class="stack"><div class="layout-row"><b>需求开发</b><span class="mono">35%</span></div><div class="track"><i style="width:35%"></i></div></div><div class="stack"><div class="layout-row"><b>其他</b><span class="mono">24%</span></div><div class="track"><i style="width:24%"></i></div></div></div></section><section id="month-model-screen" data-screen="month-model" aria-labelledby="month-model-show" hidden><div class="stack"><div class="stack"><div class="layout-row"><b>模型 A</b><span class="mono">72%</span></div><div class="track"><i style="width:72%"></i></div></div><div class="stack"><div class="layout-row"><b>模型 B</b><span class="mono">28%</span></div><div class="track"><i style="width:28%"></i></div></div></div></section></div></section></div><section class="panel vspace"><header class="panel-head"><h2>调用样本</h2></header><div class="table-wrap"><table><thead><tr><th scope="col">时间</th><th scope="col">模块</th><th scope="col">Token</th><th scope="col">耗时</th><th scope="col">结果</th></tr></thead><tbody><tr><td>11/30 09:21</td><td>需求开发</td><td>97,210</td><td>4.3s</td><td><span class="badge ok">成功</span></td></tr><tr><td>12/17 16:19</td><td>Figma 转代码</td><td>41,112</td><td>4.6s</td><td><span class="badge ok">成功</span></td></tr><tr><td>12/17 14:08</td><td>问答</td><td>1,822</td><td>2.3s</td><td><span class="badge bad">失败</span></td></tr></tbody></table></div></section></section></div>
+<footer><span>本页操作仅更新演示状态。</span><a href="index.html">全部模块</a><a href="stats-plan.md">重构方案</a></footer></main>
+<script>const live = document.querySelector('[data-live]');
+
+function announce(message) {
+  if (live) live.textContent = message;
+}
+
+function openView(button) {
+  const group = button.closest('[data-switch]');
+  const view = button.dataset.view;
+  for (const item of group.querySelectorAll('[data-view]')) {
+    if (item.closest('[data-switch]') !== group) continue;
+    item.setAttribute('aria-pressed', String(item === button));
+  }
+  for (const panel of group.querySelectorAll('[data-screen]')) {
+    if (panel.closest('[data-switch]') !== group) continue;
+    panel.hidden = panel.dataset.screen !== view;
+  }
+}
+
+for (const button of document.querySelectorAll('[data-view]')) {
+  button.addEventListener('click', () => openView(button));
+}
+
+for (const button of document.querySelectorAll('[data-jump]')) {
+  button.addEventListener('click', () => {
+    const target = document.getElementById(button.dataset.jump);
+    target.click();
+    target.focus();
+  });
+}
+
+for (const form of document.querySelectorAll('[data-run]')) {
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const submit = event.submitter;
+    const destination = document.getElementById(submit?.dataset.jumpAfter || form.dataset.run);
+    const label = submit.textContent;
+    submit.disabled = true;
+    submit.textContent = '处理中…';
+    announce('正在演示运行。');
+    setTimeout(() => {
+      submit.disabled = false;
+      submit.textContent = label;
+      destination.click();
+      announce(submit.dataset.message || form.dataset.message || '示例结果已更新。');
+    }, 380);
+  });
+}
+
+for (const area of document.querySelectorAll('[data-filter-zone]')) {
+  const input = area.querySelector('[data-search]');
+  const buttons = [...area.querySelectorAll('[data-filter]')];
+  const empty = area.querySelector('[data-empty]');
+
+  function filterRows() {
+    const rows = [...area.querySelectorAll('[data-item]')];
+    const query = input?.value.trim().toLowerCase() || '';
+    const category = buttons.find((button) => button.getAttribute('aria-pressed') === 'true')?.dataset.filter || 'all';
+    for (const row of rows) {
+      row.hidden = (category !== 'all' && row.dataset.item !== category) || !row.textContent.toLowerCase().includes(query);
+    }
+    empty.hidden = rows.some((row) => !row.hidden);
+  }
+
+  input?.addEventListener('input', filterRows);
+  for (const button of buttons) {
+    button.addEventListener('click', () => {
+      for (const option of buttons) option.setAttribute('aria-pressed', String(option === button));
+      filterRows();
+    });
+  }
+}
+
+for (const opener of document.querySelectorAll('[data-dialog]')) {
+  opener.addEventListener('click', () => document.getElementById(opener.dataset.dialog).showModal());
+}
+
+const chat = document.querySelector('[data-chat]');
+if (chat) {
+  chat.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const field = chat.querySelector('textarea');
+    const text = field.value.trim();
+    if (!text) return;
+    const thread = document.getElementById('live-thread');
+    const user = document.createElement('p');
+    user.className = 'bubble mine';
+    user.textContent = text;
+    const answer = document.createElement('p');
+    answer.className = 'bubble';
+    answer.textContent = '示例回复：先核对列表筛选参数的解析与回填，再检查请求发出前的状态。可在右侧打开相关线索。';
+    thread.append(user, answer);
+    field.value = '';
+    announce('已添加一轮示例对话。');
+  });
+}
+
+const settings = document.querySelector('[data-config-form]');
+if (settings) {
+  const saved = document.getElementById('saved-repo');
+  const field = settings.elements.repo;
+  const notice = document.getElementById('config-change');
+  field.addEventListener('input', () => {
+    notice.textContent = field.value === saved.textContent ? '无待保存修改' : '有待保存修改';
+  });
+  settings.addEventListener('submit', (event) => {
+    event.preventDefault();
+    saved.textContent = field.value;
+    notice.textContent = '无待保存修改';
+    announce('示例配置已更新。');
+  });
+}
+
+const resource = document.querySelector('[data-resource-form]');
+if (resource) {
+  resource.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const row = document.createElement('article');
+    row.className = 'tile';
+    row.dataset.item = resource.elements.category.value;
+    const title = document.createElement('h3');
+    title.textContent = resource.elements.label.value;
+    const url = document.createElement('small');
+    url.className = 'mono';
+    url.textContent = resource.elements.url.value;
+    row.append(title, url);
+    const list = document.getElementById('new-resources');
+    list.append(row);
+    const filters = list.closest('[data-filter-zone]');
+    filters.querySelector('[data-search]').value = '';
+    filters.querySelector(`[data-filter="${row.dataset.item}"]`).click();
+    resource.closest('dialog').close();
+    resource.reset();
+    announce('已添加演示链接。');
+  });
+}
+</script>
+</body></html>

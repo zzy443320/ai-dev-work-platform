@@ -125,6 +125,35 @@ _SNAKE_RE = re.compile(r"[a-z0-9]_[a-z0-9]")
 # 引号/书名号里的字面量：工单常把报错文案、日志串原样抄进来（「Failed to parse JSON string」）
 _QUOTED_RE = re.compile(r"「([^「」]{6,80})」|\"([^\"\n]{6,80})\"|'([^'\n]{6,80})'")
 
+# ── 业务词典：中文业务术语 → 代码里真正会出现的命名 ────────────────────────
+# 「一句话工单」定位不准的最大单点原因：工单用中文说「协作助理不要能选自己」，
+# 而代码里一个汉字都没有，写的是 collaborator / co-agent。中文词 grep 必然
+# 0 命中，于是模型看到的是满屏无关文件，只能认输（工单 216266 就是这样）。
+# 只收「反复出现且字面 grep 必不中」的窄词；像「页面」「按钮」「任务」这种
+# 每个工单都有的泛词不收——那等于给整个仓库投噪音。
+_BIZ_ALIASES: Tuple[Tuple[Tuple[str, ...], Tuple[str, ...]], ...] = (
+    (("协作助理", "协作助手", "协作的助理"),
+     ("collaboration", "agent-collaboration", "add-collaboration",
+      "collaborator", "coAgent", "co-agent")),
+    (("定时任务", "定时执行", "重复周期"),
+     ("schedule", "scheduler", "cron", "schedule-editor")),
+    (("触发用户", "触发人"),
+     ("triggerUser", "trigger_user", "triggerUserName")),
+    (("触发方式", "触发类型"),
+     ("triggerMode", "trigger_mode", "triggerType")),
+    (("技能日志", "大模型日志", "工具日志"),
+     ("skillLog", "skill_log", "logs-query", "agentLog")),
+    (("新会话", "历史会话", "会话列表"),
+     ("newConversation", "conversationList", "sessionList",
+      "new-conversation", "conversation_list")),
+    (("任务列表", "助理任务"),
+     ("taskList", "task-list", "taskListPanel")),
+    (("工作台",), ("workspace", "agent-workspace")),
+    (("模型选择", "选不了模型", "切换模型"),
+     ("modelSelect", "model-select", "modelSelection", "modelOpen")),
+    (("必填校验", "未校验"), ("required", "validator", "validateRule")),
+)
+
 
 def _seg_hit(low_path: str, seg: str) -> bool:
     """按词边界判断路径段命中，避免 'ai' 命中 'main'、'detail' 这类假阳性。"""
@@ -463,12 +492,38 @@ class DefectAnalyzer:
         self._repo_total = 0
         self._side_hint = ""  # 端侧语境（mobile/desktop），analyze() 每轮重算
         self._grep_dropped: List[str] = []  # 本机 grep 超时/失败而没真正搜过的词
+        self._comments_text = ""  # 评论区正文，analyze() 每轮重算
+        self._screen_text = ""  # 截图识图文字，analyze() 每轮重算
 
     # ------------------------------------------------------------------ public
     def analyze(self, defect: Dict, on_delta=None) -> Dict:
         title = defect.get("title", "")
-        desc = strip_html(defect.get("description", "") or defect.get("desc", ""))
+        desc = strip_html(self._defect_desc(defect))
         text = f"{title}\n{desc}"
+
+        # ── 评论区并入定位文本 ────────────────────────────────────────
+        # 工单信息源不能遗漏评论区：同事在评论里补的环境地址、已排除项、
+        # 现象复述、接口参数，往往比正文更能锁到改动点。评论里的截图也算
+        # 信息源，但识图另算一步（见 image_ref 提示），这里先把文字接进来。
+        self._comments_text = self._comments_block(defect, limit=6000)
+        if self._comments_text:
+            text += "\n【工单评论区（同事补充）】\n" + self._comments_text
+
+        # ── 截图识图文字并入定位语料 ──────────────────────────────────
+        # 「一句话 + 截图」类工单的唯一可用文本就在这里：截图里的按钮原文/
+        # 报错提示能直接命中 i18n 词条与引用组件。识图没做时这一段为空，
+        # 绝不做事后猜测（见 ticket_vision）。
+        self._screen_text = str(defect.get("screen_terms_text") or "")
+        if self._screen_text:
+            # 关键词抽取只吃「纯字串」：不能把「界面文字：」「页面/状态：」这种
+            # 我自己的栏目标签也塞进去——它们会被短语抽取当成 UI 文案去搜，
+            # 白白占掉置顶名额。标签只在 prompt 里保留（见 _build_prompt）。
+            st = defect.get("screen_terms") or {}
+            plain = "、".join(
+                str(x) for k in ("ui_text", "errors", "idents")
+                for x in (st.get(k) or []))
+            if plain:
+                text += "\n" + plain
 
         # 堆栈/报错里点名的文件 = 出错文件本身，比任何打分都准。
         # 直接进"必读"名单，不参与排序竞争。
@@ -502,6 +557,20 @@ class DefectAnalyzer:
         # 窗口因此锚定在命中行，模型看到的是 `roleSetting: '角色设定'` 这种能
         # 直接写进 SEARCH 块的原文，而不是靠猜。
         phrases = self._extract_phrases(text)
+        # 标题里的业务术语本身就是仓库里真实存在的 UI 文案（「协作助理」在
+        # agent-collaboration-panel.vue 里逐字出现），拿它全仓搜比任何打分都准：
+        # 只取标题（人工写的、不含工单模板噪音），且长度≥3 字避免「定时」这类泛词。
+        title = str(defect.get("title") or "")
+        biz_phrases = [t for terms, _ in _BIZ_ALIASES for t in terms
+                       if len(t) >= 3 and t in title]
+        # 截图识图抄出来的界面文字：工单里根本没有这些字，但它们在代码（i18n
+        # 词条/模板）里逐字存在——直接当文案短语全仓搜，命中即置顶。
+        screen_ui = [str(t).strip() for t in
+                     ((defect.get("screen_terms") or {}).get("ui_text") or [])
+                     if 2 <= len(str(t).strip()) <= 24]
+        extra = _dedupe(biz_phrases + screen_ui)[:8]
+        if extra:
+            phrases = _dedupe(list(phrases) + extra)[:12]
         content_hits = self._content_scan(phrases)
         phrase_meta: List[str] = []
         if content_hits:
@@ -848,6 +917,16 @@ class DefectAnalyzer:
         # 顺带提及，截太紧会把真正点名的文件路径/路由挤掉
         return out[:8]
 
+    @staticmethod
+    def _biz_aliases(text: str) -> List[str]:
+        """把工单里的中文业务术语映射成代码命名（见 _BIZ_ALIASES）。"""
+        low = (text or "").lower()
+        out: List[str] = []
+        for zh_terms, aliases in _BIZ_ALIASES:
+            if any(t.lower() in low for t in zh_terms):
+                out.extend(aliases)
+        return out
+
     def _extract_keywords(self, text: str) -> Tuple[List[str], List[str]]:
         """(keywords for git grep, path_tokens for ranking boost)."""
         # ── 堆栈路径：最高精度信号，单独抽（需要「路径:行号」结构）──
@@ -871,7 +950,7 @@ class DefectAnalyzer:
         for m in re.finditer(r"\b[\w.-]+(?:/[\w.-]+)*@[\w.-]+", text, re.A):
             for part in m.group(0).split("@"):
                 runtime_noise.update(
-                    p.lower() for p in re.split(r"[./_-]", part) if len(p) >= 2
+                    p.lower() for p in re.split(r"[/.\-]", part) if len(p) >= 2
                 )
         paths = re.findall(r"[\w./-]+\.(?:ts|tsx|js|jsx|vue|less|scss|css)", text)
         # 已收录的堆栈文件从普通 paths 里去掉，避免重复占位
@@ -922,6 +1001,10 @@ class DefectAnalyzer:
         for tok in symbols:
             if len(tok) >= 6 and (_CAMEL_RE.search(tok) or _SNAKE_RE.search(tok)):
                 idents.append(tok)
+        # 业务词映射：中文业务术语 → 代码命名。命中才加，没命中零成本。
+        for alias in self._biz_aliases(text):
+            if alias not in idents:
+                idents.append(alias)
         for m in _QUOTED_RE.findall(text):
             lit = next(g for g in m if g)
             if any(c in lit for c in "{}"):
@@ -1851,6 +1934,31 @@ class DefectAnalyzer:
         return 0
 
     # ------------------------------------------------------------- prompt
+    # ------------------------------------------------------------ 文本准备
+    @staticmethod
+    def _defect_desc(defect: Dict) -> str:
+        """取最全的一份工单描述：优先 desc_rich（ONES 详情原文）。"""
+        return (defect.get("description_rich") or defect.get("description")
+                or defect.get("desc") or "")
+
+    @staticmethod
+    def _comments_block(defect: Dict, limit: int = 2500) -> str:
+        """评论区 → 带作者与附图标记的纯文本块。空评论直接跳过。"""
+        lines: List[str] = []
+        for c in defect.get("comments") or []:
+            if not isinstance(c, dict):
+                continue
+            t = str(c.get("text") or "").strip()
+            n = len(c.get("images") or [])
+            if not t and not n:
+                continue
+            who = str(c.get("author") or "同事")
+            seg = f"- [{who}] {t}" if t else f"- [{who}]（只贴了截图，无文字）"
+            if n:
+                seg += f" 〔附图 {n} 张〕"
+            lines.append(seg)
+        return "\n".join(lines)[:limit]
+
     def _build_prompt(self, defect: Dict, files: Dict[str, str], meta: List[str]) -> str:
         files_section = "\n\n".join(
             f"### {path}\n```\n{content}\n```"
@@ -1858,7 +1966,36 @@ class DefectAnalyzer:
             if content
         ) or "(未定位到嫌疑文件)"
         meta_section = "\n".join(f"- {m}" for m in meta) or "- 所有嫌疑文件均完整提供"
-        desc = (defect.get("description") or defect.get("desc") or "")[:3000]
+        # 截图：定位阶段没有识图能力，必须如实告诉模型「截图没被读过」，
+        # 否则它会以为文字就是全部证据。放在 prompt 里而不是上游 meta，
+        # 是为了让离线重放/二次定位这些旁路调用也带上这句。
+        n_img = int(defect.get("image_ref_count") or 0)
+        screen = str(defect.get("screen_terms_text") or "")
+        if n_img:
+            if screen:
+                meta_section = (
+                    "- 工单截图已识图，截图中抄出的界面文字/报错已并入上文"
+                    "「工单截图里的文字」段；可直接用这些原文写 SEARCH 块或搜词条\n"
+                    + meta_section)
+            else:
+                meta_section = (
+                    f"- 工单正文与评论区里共 {n_img} 张截图（现场图/报错图），"
+                    "但**本次定位未做识图**，截图里的文字没有参与关键词。"
+                    "若正文文字不足以确定改法，请在 root_cause 里写明"
+                    "「需要从截图看到什么」而不是盲猜文件\n" + meta_section)
+        # 描述必须走 strip_html：这里曾经直接截裸 HTML，模型看到的是
+        # `<h4>【测试步骤】</h4><ol><li>` 这种标签，既烧 token 又不好读。
+        desc = strip_html(self._defect_desc(defect))[:4000]
+        comments = self._comments_block(defect, limit=2500)
+        comments_section = (
+            "## 工单评论区（同事补充，属于工单信息源，不要忽略）\n"
+            f"{comments}\n\n" if comments else ""
+        )
+        screen = str(defect.get("screen_terms_text") or "")
+        screen_section = (
+            "## 工单截图里的文字（视觉识别，逐字抄录，非猜测）\n"
+            f"{screen}\n\n" if screen else ""
+        )
 
         return (
             "你是资深前端工程师。基于缺陷描述与嫌疑文件，给出**最小改动补丁**。\n\n"
@@ -1867,6 +2004,8 @@ class DefectAnalyzer:
             f"- 标题: {defect.get('title', '')}\n"
             f"- 优先级: {defect.get('priority', '')}\n"
             f"- 描述: {desc}\n\n"
+            f"{comments_section}"
+            f"{screen_section}"
             "## 嫌疑文件\n"
             f"文件读取情况说明：\n{meta_section}\n\n"
             f"{files_section}\n\n"

@@ -35,7 +35,9 @@ import threading
 import time
 from pathlib import Path
 from typing import Dict, Optional
+from uuid import uuid4
 
+from scripts.figma_fetcher import FigmaError, figma_design_key
 from web.state import SCREENSHOT_DIR, _load_settings
 
 # 持久 profile：与 web/routers/tasks.py 的浏览器兜底通道共用（登录态互通）。
@@ -49,6 +51,8 @@ JPEG_QUALITY = 60
 GOTO_TIMEOUT = 30_000
 
 _LOGIN_URL_RE = re.compile(r"/(login|signin|sign-in|auth|sso|passport)(\.\w+)?([/?#]|$)", re.I)
+_LAYER_ROW = '[role="treeitem"], [data-testid^="layer-row"], [data-layer-id]'
+_INTERACTIVE = 'button, a, input, select, textarea, [contenteditable="true"], [role="menuitem"]'
 
 
 class LiveBrowserError(RuntimeError):
@@ -58,7 +62,9 @@ class LiveBrowserError(RuntimeError):
 class LiveSession:
     """一个受控浏览器会话：单工作线程执行全部 Playwright 调用。"""
 
-    def __init__(self) -> None:
+    def __init__(self, design_url: str = "") -> None:
+        self.id = uuid4().hex
+        self.design_url = design_url
         self.lock = threading.RLock()
         self._calls: "queue.Queue[tuple]" = queue.Queue()
         self.frame: Optional[bytes] = None      # 最近一帧 JPEG（缓冲，跨线程只读它）
@@ -153,6 +159,7 @@ class LiveSession:
         try:
             return fut.result(timeout=timeout)
         except concurrent.futures.TimeoutError:
+            fut.cancel()
             raise LiveBrowserError(f"浏览器操作超时（>{timeout:.0f}s）")
 
     def _info_set(self, **kv) -> None:
@@ -209,7 +216,8 @@ class LiveSession:
         except Exception as e:
             raise LiveBrowserError(f"打开页面失败: {e}")
         self._info_set(url=full_url)
-        self._maybe_autologin()
+        if not self.design_url:
+            self._maybe_autologin()
         self._refresh_info()
         self._capture()
 
@@ -335,7 +343,86 @@ class LiveSession:
     def inspect(self, payload: Dict) -> Dict:
         return self._dispatch(lambda: self._inspect_on_worker(payload), timeout=25.0)
 
-    def _inspect_on_worker(self, payload: Dict) -> Dict:
+    def _require_figma_design(self, key: str) -> None:
+        try:
+            if self.design_url and self.page and figma_design_key(self.page.url) == key:
+                return
+        except (FigmaError, ValueError):
+            pass
+        raise LiveBrowserError("浏览器已离开当前 Figma 设计稿，已停止自动点选。")
+
+    def figma_view(self, key: str) -> Dict:
+        def read():
+            self._require_figma_design(key)
+            data = self.page.evaluate(r"""({ selector, controls }) => {
+                const overlap = (node, x, y) => {
+                    const hit = document.elementFromPoint(x, y);
+                    return hit && node.contains(hit) && !hit.closest(controls);
+                };
+                const layers = [];
+                for (const row of document.querySelectorAll(selector)) {
+                    const r = row.getBoundingClientRect();
+                    const x = Math.round((Math.max(r.left, 0) + r.right) / 2);
+                    const y = Math.round(r.top + r.height / 2);
+                    const name = (row.getAttribute('aria-label') || row.innerText || '')
+                        .trim().split('\n')[0].slice(0, 100);
+                    if (name && r.right < innerWidth * .35 && r.height > 10 && r.height < 62
+                        && y > 55 && overlap(row, x, y)) layers.push({ name, x, y });
+                    if (layers.length === 36) break;
+                }
+                const canvases = [...document.querySelectorAll('canvas')].flatMap(canvas => {
+                    const { left, top, width, height } = canvas.getBoundingClientRect();
+                    return width >= 180 && height >= 140 ? [{ left, top, width, height }] : [];
+                }).slice(0, 4);
+                return { layers, canvases };
+            }""", {"selector": _LAYER_ROW, "controls": _INTERACTIVE})
+            if data["layers"] or data["canvases"]:
+                data["frame"] = self.page.screenshot(type="jpeg", quality=JPEG_QUALITY,
+                                                     timeout=8000)
+            return data
+        return self._dispatch(read)
+
+    def figma_select(self, key: str, x: float, y: float, mode: str, pointer) -> Dict:
+        """Agent actions are confined to a layer row or the design canvas."""
+        def select():
+            def validate():
+                self._require_figma_design(key)
+                allowed = self.page.evaluate("""({ x, y, mode, selector, controls }) => {
+                    const hit = document.elementFromPoint(x, y);
+                    if (!hit || hit.closest(controls) || y <= 55) return false;
+                    if (document.querySelector('[role="dialog"][aria-modal="true"]')) return false;
+                    if (mode === 'layer') {
+                        const box = hit.closest(selector)?.getBoundingClientRect();
+                        return box && box.height < 62 && box.right < innerWidth * .35;
+                    }
+                    const box = hit.tagName === 'CANVAS' && hit.getBoundingClientRect();
+                    return box && box.width >= 180 && box.height >= 140
+                        && x > innerWidth * .13 && x < innerWidth * .85 && y < innerHeight - 55;
+                }""", {"x": x, "y": y, "mode": mode, "selector": _LAYER_ROW,
+                       "controls": _INTERACTIVE})
+                if not allowed:
+                    raise LiveBrowserError("跳过了不可点选的位置（只允许图层行和画布）。")
+
+            validate()
+            pointer("move")
+            if mode == "canvas":
+                # Cancel the active tool and select Move before clicking the canvas.
+                self.page.evaluate("() => document.activeElement?.blur()")
+                self.page.keyboard.press("Escape")
+                self.page.keyboard.press("v")
+            self.page.mouse.move(x, y, steps=14)
+            self.page.wait_for_timeout(320)
+            validate()
+            pointer("click")
+            self.page.mouse.click(x, y)
+            self.page.wait_for_timeout(500)
+            self._require_figma_design(key)
+            record = self._inspect_on_worker({}, strict=True)
+            self._capture()
+            return record
+        return self._dispatch(select, timeout=25)
+
+    def _inspect_on_worker(self, payload: Dict, strict: bool = False) -> Dict:
         """点选 → 读右侧属性面板。
 
         右栏是普通 DOM（canvas 只在中间的画布区），所以从「视口最右侧竖条」
@@ -348,7 +435,7 @@ class LiveSession:
             self.page.mouse.click(ix, iy)
             self.page.wait_for_timeout(450)     # 等右栏刷新
         data = self.page.evaluate(
-            """() => {
+            """strict => {
               const W = innerWidth, H = innerHeight;
               // 从最右缘往左找「竖向长条」容器：Figma 右栏宽约 240-320px
               const probe = document.elementFromPoint(W - 12, H * 0.35);
@@ -359,11 +446,11 @@ class LiveSession:
                     && r.right > W - r.width - 8) break;
                 panel = panel.parentElement;
               }
-              const root = (panel && panel !== document.body) ? panel : document.body;
-              const lines = (root.innerText || '').split('\\n')
+              const root = panel && panel !== document.body ? panel : (strict ? null : document.body);
+              const lines = (root?.innerText || '').split('\\n')
                 .map(s => s.trim()).filter(s => s && s.length <= 60);
               return { text: lines.slice(0, 80), title: document.title, url: location.href };
-            }""")
+            }""", strict)
         self.burst_until = time.time() + 1.2
         return {"panel": data["text"], "title": data["title"], "url": data["url"]}
 
@@ -371,6 +458,8 @@ class LiveSession:
     def snapshot(self) -> Dict:
         with self.lock:
             info = dict(self.info)
+            info["id"] = self.id
+            info["design_url"] = self.design_url
             info["frame_seq"] = self.frame_seq
             info["alive"] = self.page is not None
         return info
@@ -387,14 +476,19 @@ class _Manager:
         self._lock = threading.Lock()
         self._session: Optional[LiveSession] = None
 
-    def start(self, url: str) -> Dict:
+    def start(self, url: str, figma_design: bool = False) -> Dict:
+        if figma_design:
+            try:
+                figma_design_key(url)
+            except (FigmaError, ValueError) as e:
+                raise LiveBrowserError(str(e)) from e
         with self._lock:
             if self._session and self._session.page is not None:
                 raise LiveBrowserError("内嵌浏览器已在运行；先停止当前会话再开新的。")
             if self._session:
                 self._session.stop()
                 self._session = None
-            s = LiveSession()
+            s = LiveSession(design_url=url if figma_design else "")
             snap = s.start(url)
             self._session = s
             return snap

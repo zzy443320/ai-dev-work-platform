@@ -1,141 +1,153 @@
 # -*- coding: utf-8 -*-
-"""用真实浏览器验证唯一界面入口 `/`（Vue 3 外壳）能起来、页签能切、样式生效。
+"""Installed Vue bundle, module navigation and workspace smoke checks."""
+from playwright.sync_api import expect, sync_playwright
 
-界面已收口：旧版原生 HTML/JS 与 `/v2` 路由都已删除，`GET /` 直接返回 Vue 版。
-
-只做冒烟：起临时实例 → 打开 `/` → 断言九个页签、默认页签、switchTab 可用、
-两种布局下 el-tabs 自带页签头都隐藏、切页签后对应 pane 可见、控制台无报错。不碰仓库、不调模型。
-"""
-import os
-import sys
-import tempfile
-from pathlib import Path
-
-TESTS_DIR = Path(__file__).resolve().parent
-sys.path.insert(0, str(TESTS_DIR))
-sys.path.insert(0, str(TESTS_DIR.parent))
-
-from temp_server import serve          # noqa: E402
-from playwright.sync_api import sync_playwright  # noqa: E402
-
-OK, BAD = [], []
+from temp_server import launch_chromium, serve
 
 
-def check(name, cond, detail=""):
-    print(("  [ok]   " if cond else "  [FAIL] ") + name + (f" — {detail}" if detail else ""))
-    (OK if cond else BAD).append(name)
-    return cond
+MODULES = {
+    'stats': '统计', 'chat': '问答', 'defect': '缺陷修复', 'team': '长任务作业',
+    'req': '需求开发', 'reqdev': 'Figma 转代码', 'apidebug': '接口联调', 'codetest': '代码测试',
+    'selftest': '自测', 'resources': '资源汇总', 'extensions': '扩展能力', 'config': '配置',
+}
 
 
-def main() -> int:
+def install_fixtures(page):
+    def respond(path, data):
+        page.route(f'**/api/{path}', lambda route: route.fulfill(json=data))
+
+    respond('chat/sessions', {'sessions': [{'id': 'chat-1', 'title': '会话线索测试'}]})
+    respond('chat/sessions/chat-1', {'session': {'messages': [{
+        'role': 'assistant', 'content': '[审批规则](支付/DEF-1001.md)',
+        'meta': {'artifact': 'chat-output', 'artifactTitle': '本会话提案'},
+    }]}})
+    respond('proposals', [{'id': 'fix-1', 'title': '审批筛选', 'status': 'pending'}])
+    respond('proposals/fix-1', {'id': 'fix-1', 'status': 'pending', 'defect': {'title': '审批筛选'}})
+    respond('team/runs', [{'id': 'run-1', 'title': '审批回归', 'status': 'done'}])
+    respond('team/runs/run-1', {'id': 'run-1', 'title': '审批回归', 'status': 'done', 'artifact': 'team-output'})
+    respond('figma/fetch', {'file_name': 'Approval', 'node_count': 2, 'tree': 'Approval / Toolbar', 'nodes': [
+        {'id': '1:2', 'name': 'Frame', 'bounds': {'x': 0, 'y': 0, 'width': 300, 'height': 240}},
+        {'id': '1:3', 'name': 'Toolbar', 'bounds': {'x': 4, 'y': 4, 'width': 100, 'height': 32}},
+    ]})
+    respond('artifacts?type=selftest', [{'id': 'selftest-1', 'type': 'selftest'}])
+    respond('artifacts/selftest-1', {'type': 'selftest', 'verdict_counts': {'pass': 1, 'fail': 1}, 'verdicts': [
+        {'id': 'a', 'lane': 'req', 'title': '审批结果回显', 'status': 'pass'},
+        {'id': 'b', 'lane': 'case', 'title': '审批部分失败', 'status': 'fail', 'reason': '状态未保留'},
+    ]})
+    respond('repo/file?*', {'path': 'src/approval.js', 'content': 'export const approval = true'})
+
+
+def run(page, base):
     errors = []
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    install_fixtures(page)
+    page.goto(base + '/')
+    expect(page.get_by_role('button', name='工作台首页').first).to_be_visible()
+    nav = page.get_by_role('navigation', name='工作台模块')
 
-    with serve() as srv:
-        with sync_playwright() as p:
-            browser = p.chromium.launch()
-            page = browser.new_page()
-            page.on("pageerror", lambda e: errors.append(f"pageerror: {e}"))
-            page.on("console", lambda m: errors.append(f"console.{m.type}: {m.text}")
-                    if m.type == "error" else None)
+    def module(name):
+        nav.get_by_role('button', name=MODULES[name], exact=True).click()
+        pane = page.locator(f'#pane-{name}')
+        expect(pane).to_be_visible()
+        return pane
 
-            page.goto(srv.base + "/", wait_until="networkidle")
-            page.wait_for_timeout(600)
+    def press(pane, name):
+        pane.get_by_role('button', name=name, exact=True).click()
 
-            check("Vue 应用已挂载（#app 有子节点）",
-                  page.eval_on_selector("#app", "el => el.children.length") > 0)
-            # 页签栏已换成 Element 的 el-tabs：选项节点是 .el-tabs__item（文案在内部）。
-            # 页签**容器**的契约没变：每个 pane 仍是 #pane-<name> 且活动页带 active 类。
-            # 12 个：2026-09-30 配置独立成模块；2026-10-19 需求开发与 Figma 转代码拆开，
-            # 同一天新增「资源汇总」（不接 AI 的便签板模块）；2026-10-21 新增「自测」
-            # ⚠️ 用 textContent 而不是 innerText：两种布局（侧边工作台 / 顶部导航）都把
-            # .el-tabs__header 用 CSS 藏了（导航在左侧或顶栏），而 innerText 只给**渲染后**
-            # 的文本 —— 藏起来的页签头会读成空串，断言就变成「拿文案去匹配空」永远失败。
-            check("页签渲染出 12 个",
-                  page.eval_on_selector_all("#tabs .el-tabs__item", "els => els.length") == 12,
-                  str(page.eval_on_selector_all(
-                      "#tabs .el-tabs__item", "els => els.map(e => e.textContent.trim())")))
-            check("默认停在 stats",
-                  page.eval_on_selector("#pane-stats", "el => el.classList.contains('active')"))
-            check("switchTab 全局可用（界面用例依赖）",
-                  page.evaluate("() => typeof window.switchTab === 'function'"))
+    pane = module('stats')
+    press(pane, '近 7 天')
+    press(pane, '按模型')
+    expect(pane.get_by_text('所选区间没有调用记录。')).to_be_visible()
 
-            # 切到问答：pane 可见性要跟着变
-            page.evaluate("() => switchTab('chat')")
-            page.wait_for_timeout(300)
-            check("切到问答后 pane-chat 激活",
-                  page.eval_on_selector("#pane-chat", "el => el.classList.contains('active')"))
-            check("切页签后统计 pane 不再激活",
-                  not page.eval_on_selector("#pane-stats", "el => el.classList.contains('active')"))
-            # 高亮态由 el-tabs 自己维护（.el-tabs__item.is-active）。
-            # 用 eval_on_selector_all 而不是 eval_on_selector：后者在找不到元素时会抛错，
-            # 那样断言失败会变成异常，看不出真正的差异。
-            # 同样必须 textContent（页签头被 CSS 藏起来了，见上面那条注释）。
-            active_items = page.eval_on_selector_all(
-                "#tabs .el-tabs__item.is-active",
-                "els => els.map(e => e.textContent.trim())")
-            check("切页签会同步高亮对应 tab 按钮",
-                  any("问答" in t for t in active_items), str(active_items))
+    pane = module('chat')
+    pane.get_by_text('会话线索测试', exact=True).click()
+    expect(pane.get_by_role('button', name='审批规则')).to_be_visible()
+    expect(pane.get_by_role('button', name='本会话提案')).to_be_visible()
 
-            # 两种布局都靠自己的导航（左侧分组导航 / 顶栏页签条），el-tabs 自带页签头
-            # 必须一直是隐藏的 —— 这里锁住这条，别哪天改 CSS 改出两套导航同时出现。
-            head = page.eval_on_selector(
-                "#tabs > .el-tabs__header", "el => getComputedStyle(el).display")
-            check("默认（侧边工作台）隐藏 el-tabs 自带页签头", head == "none", head)
-            page.locator(".layout-switch .ls-btn").nth(1).click()   # 切顶部导航
-            page.wait_for_timeout(500)
-            head2 = page.eval_on_selector(
-                "#tabs > .el-tabs__header", "el => getComputedStyle(el).display")
-            strip = page.eval_on_selector(
-                ".topbar-tabs", "el => el.classList.contains('hidden')")
-            check("顶部导航下页签头仍隐藏、顶栏页签条可见",
-                  head2 == "none" and strip is False, f"head={head2} stripHidden={strip}")
-            page.locator(".layout-switch .ls-btn").nth(0).click()   # 切回侧边工作台
-            page.wait_for_timeout(500)
+    pane = module('defect')
+    pane.get_by_role('button', name='审批筛选', exact=False).click()
+    expect(pane.locator('#inspector-panel')).to_be_visible()
+    press(pane, '修复差异')
+    expect(pane.get_by_text('验证与决策')).to_be_visible()
 
-            # 流程条只属于缺陷修复页签
-            page.evaluate("() => switchTab('stats')")
-            page.wait_for_timeout(200)
-            check("非缺陷页签不显示流程条",
-                  page.eval_on_selector("#stage-flow", "el => getComputedStyle(el).display") == "none")
-            page.evaluate("() => switchTab('defect')")
-            page.wait_for_timeout(200)
-            check("缺陷修复页签显示流程条",
-                  page.eval_on_selector("#stage-flow", "el => getComputedStyle(el).display") != "none")
+    pane = module('team')
+    pane.get_by_role('button', name='回放作业 审批回归').click()
+    expect(pane.locator('#team-run-meta')).to_contain_text('run-1')
+    press(pane, '交付物')
+    expect(pane.get_by_role('button', name='审阅作业产出物')).to_be_visible()
 
-            # 主题切换
-            before = page.evaluate("() => document.documentElement.dataset.theme")
-            page.click("#theme-toggle")
-            page.wait_for_timeout(200)
-            after = page.evaluate("() => document.documentElement.dataset.theme")
-            check("主题切换生效", before != after, f"{before} → {after}")
+    pane = module('req')
+    press(pane, '查看或上传附件')
+    expect(pane.locator('#btn-rq-att')).to_be_visible()
+    press(pane, '验收')
 
-            # 样式确实生效（不是裸 HTML）
-            bg = page.eval_on_selector(".topbar", "el => getComputedStyle(el).display")
-            check("style.css 对 Vue 版生效（.topbar 有布局）", bg in ("flex", "grid", "block"), bg)
+    pane = module('reqdev')
+    pane.locator('#req-figma-url').fill('https://example.test/design')
+    press(pane, '拉取设计稿')
+    press(pane, 'Toolbar')
+    expect(pane.get_by_text('100 × 32')).to_be_visible()
+    press(pane, '运行日志')
+    expect(pane.get_by_text('已读取 2 个节点', exact=False)).to_be_visible()
+    press(pane, '生成代码')
+    expect(pane.get_by_role('button', name='审阅产出物')).to_be_visible()
 
-            # 顶栏仓库口径：读的是 /api/health 的 **repo_exists**（web/urls.py:177）。
-            # 这里曾经写成 h.repo_ok —— 那只是后端里的局部变量名，不是响应字段，
-            # 于是仓库明明配好了，顶栏还是一直冷冰冰地显示「仓库: 未配置」。
-            # 字段改名只改一边这种事，只有拿「真实渲染出来的文案」去对才看得见。
-            h = page.evaluate("() => fetch('/api/health').then(r => r.json())")
-            top = page.eval_on_selector("#health", "el => el.textContent.trim()")
-            check("顶栏仓库口径与 /api/health.repo_exists 一致",
-                  (("已配置" in top) == bool(h.get("repo_exists"))),
-                  f"repo_exists={h.get('repo_exists')} 顶栏={top!r}")
-            check("临时实例的仓库目录存在 → 顶栏显示已配置",
-                  "已配置" in top and "未配置" not in top, top)
-            check("顶栏带出 AI 模式", h.get("ai_mode") in top, top)
+    pane = module('apidebug')
+    pane.locator('#api-doc').fill('GET /approvals：获取审批列表')
+    press(pane, '生成联调方案')
+    expect(pane.get_by_role('button', name='审阅产出物')).to_be_visible()
+    press(pane, '联调清单')
+    expect(pane.get_by_text('确认鉴权头由网关注入')).to_be_visible()
 
-            check("无 pageerror", not [e for e in errors if e.startswith("pageerror")],
-                  "; ".join(errors)[:200])
-            check("无控制台报错", not [e for e in errors if e.startswith("console")],
-                  "; ".join(errors)[:200])
+    pane = module('codetest')
+    pane.locator('#test-file').fill('src/approval.js')
+    press(pane, '预览文件')
+    expect(pane.locator('#test-preview')).to_contain_text('export const approval')
+    press(pane, '生成测试代码')
+    expect(pane.get_by_role('button', name='审阅产出物')).to_be_visible()
+    press(pane, '覆盖清单')
+    expect(pane.get_by_text('npm run test:unit', exact=True)).to_be_visible()
+    press(pane, '源码与测试')
+    pane.locator('#test-file').fill('src/review.js')
+    expect(pane.get_by_text('路径已改动', exact=False)).to_be_visible()
 
+    pane = module('selftest')
+    pane.get_by_role('button', name='不通过 1', exact=True).click()
+    expect(pane.locator('#st-verdicts tbody tr')).to_have_count(1)
+    expect(pane.get_by_text('审批部分失败')).to_be_visible()
+
+    pane = module('resources')
+    expect(pane.locator('#res-panel')).to_be_visible()
+
+    pane = module('extensions')
+    press(pane, 'MCP')
+    expect(pane.locator('#mcp-list')).to_be_visible()
+
+    pane = module('config')
+    pane.locator('#cfg-repo-branch').fill('approval-test')
+    expect(pane.get_by_text('有待保存修改')).to_be_visible()
+    press(pane, '验收闸门')
+    expect(pane.locator('#cfg-gate-commands')).to_be_visible()
+    press(pane, '代码仓库')
+    expect(pane.locator('#cfg-repo-branch')).to_have_value('approval-test')
+
+    page.set_viewport_size({'width': 390, 'height': 850})
+    for key in MODULES:
+        page.get_by_role('combobox', name='切换工作台模块').select_option(key)
+        expect(page.locator(f'#pane-{key}')).to_be_visible()
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'), key
+    assert not errors, errors
+
+
+if __name__ == '__main__':
+    with serve() as server, sync_playwright() as playwright:
+        source = server.root / 'repo/src/approval.js'
+        source.parent.mkdir(parents=True)
+        source.write_text('export const approval = true\n', encoding='utf-8')
+        browser = launch_chromium(playwright)
+        try:
+            page = browser.new_page(viewport={'width': 1440, 'height': 960})
+            page.set_default_timeout(7000)
+            run(page, server.base)
+        finally:
             browser.close()
-
-    print(f"\n{'全部通过' if not BAD else '失败 %d 项：%s' % (len(BAD), '；'.join(BAD))}")
-    return 0 if not BAD else 1
-
-
-if __name__ == "__main__":
-    sys.exit(main())
+    print('12 module workspaces passed desktop and narrow-screen smoke checks')

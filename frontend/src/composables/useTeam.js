@@ -106,6 +106,7 @@ function _createTeamState() {
   const paused = computed(() => state.value.paused)
   const replaying = computed(() => state.value.replaying)
   const runId = computed(() => state.value.runId)
+  const runTitle = computed(() => state.value.title)
 
   /** 面板头部的运行信息。旧版 setTeamRunMeta */
   const runMeta = ref('')
@@ -449,9 +450,16 @@ function _createTeamState() {
   }
 
   /** 打开历史作业（只读回放）。旧版 teamReplay */
+  let replayRequest = 0
   async function openRun(id) {
+    if (state.value.running && !state.value.replaying) {
+      if (state.value.runId !== id) toast('当前作业正在运行，结束后可切换历史回放。', 'warn')
+      return
+    }
+    const request = ++replayRequest
     try {
       const run = await api.teamRun(id)
+      if (request !== replayRequest || (state.value.running && !state.value.replaying)) return
       replay(run)
       toast('已载入这次作业的记录（只读回放）', 'ok')
     } catch (e) {
@@ -518,7 +526,7 @@ function _createTeamState() {
     // 表单
     title, scope, framework, rounds, task, notes, roleOn,
     // 作业状态
-    running, paused, replaying, runId, agents, plan, review, events,
+    running, paused, replaying, runId, runTitle, agents, plan, review, events,
     interventions, filter, artifact, stream, runMeta, interveneHint, planSummary,
     // 时间线
     logLines, visibleLogLines, hasLog, filterOptions, setFilter, logLine, logEvent,

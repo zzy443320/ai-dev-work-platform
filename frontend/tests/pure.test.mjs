@@ -17,6 +17,7 @@ import {
   stagesFromProbeResults, stagesFromRunResults, stagesIdle, stagesRunning,
 } from '../src/utils/stages.js'
 import { escapeHtml, renderMarkdown } from '../src/utils/format.js'
+import { previewFigmaFiles } from '../src/utils/figmaStream.js'
 
 let failed = 0
 let passed = 0
@@ -251,6 +252,20 @@ check('空输入不炸', () => {
   assert.equal(renderMarkdown(''), '')
   assert.equal(renderMarkdown(null), '')
   assert.equal(renderMarkdown(undefined), '')
+})
+
+check('增量 JSON 中的路径和文件正文保留换行、引号和 Unicode', () => {
+  const files = [
+    { path: 'src/Field.vue', content: '<span title="标签">第一行</span>\n第二行' },
+    { path: 'src/field.css', content: 'span { content: "\\test"; }' },
+  ]
+  const response = JSON.stringify({ summary: '设计还原', files })
+  for (let end = 0; end < response.length; end++) {
+    const partial = previewFigmaFiles(response.slice(0, end))
+    assert.ok(partial.every((file, index) => files[index].content.startsWith(file.content)))
+  }
+  assert.deepEqual(previewFigmaFiles(response), files)
+  assert.equal(previewFigmaFiles('{"files":[{"path":"App.vue","content":"\\u4e2d\\u6587\\nunfinished')[0].content, '中文\nunfinished')
 })
 
 console.log('\n' + (failed ? `${failed} FAIL / ${passed} pass`
