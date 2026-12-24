@@ -18,6 +18,7 @@ import {
 } from '../src/utils/stages.js'
 import { escapeHtml, renderMarkdown } from '../src/utils/format.js'
 import { previewFigmaFiles } from '../src/utils/figmaStream.js'
+import { extractTokens, highlightLine, languageOf, mapTokens } from '../src/utils/figmaRun.js'
 
 let failed = 0
 let passed = 0
@@ -266,6 +267,39 @@ check('增量 JSON 中的路径和文件正文保留换行、引号和 Unicode',
   }
   assert.deepEqual(previewFigmaFiles(response), files)
   assert.equal(previewFigmaFiles('{"files":[{"path":"App.vue","content":"\\u4e2d\\u6587\\nunfinished')[0].content, '中文\nunfinished')
+})
+
+check('Figma 运行现场：代码高亮先 escape 再着色，标签与引号穿不进 HTML', () => {
+  const html = highlightLine('<img src=x onerror=alert(1)> // 注释', languageOf('a.tsx'))
+  assert.ok(!html.includes('<img'), html)
+  assert.ok(html.includes('&lt;<span class="hl-t">img</span>'), html)
+  assert.ok(html.includes('<span class="hl-c">// 注释</span>'), html)
+  assert.equal(highlightLine('', 'js'), ' ')
+  assert.equal(highlightLine('<a>', 'text'), '&lt;a&gt;')
+})
+
+check('Figma 运行现场：从属性面板认令牌（颜色 / px / 标签后的裸数值）', () => {
+  const tokens = extractTokens([
+    { label: 'A', panel: ['评测数据集', 'Fill', '#2970FF', '100%', 'Corner radius', '8', 'Item spacing', '12px'] },
+    { label: 'B', panel: ['Fill', '#2970FF', 'Font size', '16px'] },
+  ])
+  assert.deepEqual(tokens.map((t) => t.label), ['#2970FF', '8px', '12px', '16px'])
+  // 没有标签上下文的裸数字不当令牌
+  assert.deepEqual(extractTokens([{ label: 'C', panel: ['全部 12', '100%'] }]), [])
+})
+
+check('Figma 运行现场：令牌只认代码里真出现过的（12 不会撞上「全部 12」）', () => {
+  const files = [
+    { path: 'a.tsx', content: 'const TABS = ["全部 12"];\n<button style={{ background: "#2970FF", borderRadius: 8 }}>\n<div style={{ gap: 12 }}>' },
+    { path: 'b.css', content: '.x { padding: 16px; }' },
+  ]
+  const tokens = extractTokens([{ label: 'A', panel: ['Corner radius', '8', 'Item spacing', '12px', 'Font size', '16px', 'Fill', '#2970FF', 'Fill', '#123456'] }])
+  const mapped = Object.fromEntries(mapTokens(tokens, files).map((t) => [t.label, t.mapped ? `${t.mapped.path}:${t.mapped.line}` : null]))
+  assert.equal(mapped['#2970FF'], 'a.tsx:2')
+  assert.equal(mapped['8px'], 'a.tsx:2')
+  assert.equal(mapped['12px'], 'a.tsx:3')
+  assert.equal(mapped['16px'], 'b.css:1')
+  assert.equal(mapped['#123456'], null)
 })
 
 console.log('\n' + (failed ? `${failed} FAIL / ${passed} pass`

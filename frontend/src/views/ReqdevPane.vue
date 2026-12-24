@@ -75,7 +75,6 @@ function onInspected(record) {
           <LiveBrowserPanel v-if="liveOn" ref="livePanel" :pointer="pointer" :agent-driving="agentDriving"
                             @inspected="onInspected" @stopped="liveOn = false" />
           <template v-else>
-            <div class="figma-column-head"><h3>Figma 操作</h3></div>
             <p class="pulse-agent-message">填写设计稿链接后开始自动取稿，操作画面会显示在这里。</p>
             <el-button class="figma-open-browser" size="small" @click="openLive()">打开内嵌看稿</el-button>
           </template>
