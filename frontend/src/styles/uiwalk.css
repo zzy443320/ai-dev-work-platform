@@ -257,7 +257,7 @@
   display: flex; flex-direction: column; gap: 8px;
   background: linear-gradient(180deg, var(--surf2), var(--surf));
 }
-.uw-det.empty { color: var(--muted); font-size: 11.5px; }
+.uw-det-empty { color: var(--muted); font-size: 11.5px; }
 .uw-det-h { display: flex; align-items: center; gap: 8px; font-size: 12px; flex-wrap: wrap; }
 .uw-st {
   font-size: 10px; font-weight: 700; padding: 1px 7px; border-radius: 99px;
@@ -367,6 +367,11 @@
 
 /* ===========================================================================
    4. 空态（没有报告时）：不补假数据，讲清楚走查做什么、从哪开始
+   ---------------------------------------------------------------------------
+   注意：这里**不能用全局工具类 `.empty`**（style.css 里的 `.empty { grid-column: 1 / -1;
+   padding: 36px }` 是给整页空态用的）—— 空态里的右侧清单栏曾经写成
+   `class="uw-rail empty"`，结果被那条规则撵到第二行并撑满整行，左栏右侧就空出一块。
+   本模块自己的空态类一律带 `uw-` 前缀（uw-empty / uw-rail-empty / uw-det-empty）。
    =========================================================================== */
 .uw-work-empty { align-items: start; }
 .uw-empty {

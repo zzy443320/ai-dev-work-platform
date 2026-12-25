@@ -300,7 +300,7 @@ function shortDelta(it) {
             <span class="uw-locate">定位 <span class="mono">{{ selected.selector || '—' }}</span></span>
           </div>
         </div>
-        <div v-else class="uw-det empty">
+        <div v-else class="uw-det uw-det-empty">
           <span class="muted">{{ items.length ? '点左侧清单项查看详情' : '本次没有可判定的走查项' }}</span>
         </div>
 
@@ -362,7 +362,7 @@ function shortDelta(it) {
         <p v-if="error" class="uw-empty-err">{{ error }}</p>
         <p class="uw-empty-note">不调大模型：结论来自页面 computed style 与 hover 实测；对不上的写「无法判断」，不硬判。</p>
       </section>
-      <aside class="uw-rail empty" aria-label="走查清单">
+      <aside class="uw-rail uw-rail-empty" aria-label="走查清单">
         <div class="uw-rail-h"><h3>走查清单</h3><span>0 项</span></div>
         <div class="uw-empty-list">还没有走查记录。跑一次走查后，判定项会列在这里。</div>
       </aside>

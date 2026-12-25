@@ -179,6 +179,23 @@ def main() -> int:
             check("空态有「设置走查参数」「开始走查」两个入口",
                   page.locator("#btn-uw-empty-params").is_visible()
                   and page.locator("#btn-uw-empty-run").is_visible())
+            # 空态也是两栏：左空态卡 + 右走查清单，合起来铺满任务带的宽度。
+            # 右栏曾经写成 `class="uw-rail empty"`，被全局工具类 `.empty` 的
+            # grid-column:1/-1 撵到第二行，左栏右侧就空出一大块。
+            geo = page.evaluate("""() => {
+              const R = (el) => { const b = el.getBoundingClientRect();
+                return {x: Math.round(b.x), w: Math.round(b.width), right: Math.round(b.right)}; };
+              const pane = document.querySelector('#pane-uiwalk');
+              return {card: R(pane.querySelector('.uw-empty')), rail: R(pane.querySelector('.uw-rail')),
+                      work: R(pane.querySelector('.uw-work')), band: R(document.querySelector('#uiwalk-band'))};
+            }""")
+            check("空态右栏清单在空态卡右侧（不被撑到第二行）",
+                  geo["rail"]["x"] >= geo["card"]["right"] and geo["rail"]["w"] == 304,
+                  str(geo))
+            check("空态两栏合起来铺满任务带的宽度（右侧不留空白）",
+                  geo["rail"]["right"] == geo["work"]["right"] == geo["band"]["right"]
+                  and geo["card"]["x"] == geo["band"]["x"],
+                  str(geo))
 
             print("\n参数抽屉 + 校验")
             page.click("#btn-uiwalk-run")
