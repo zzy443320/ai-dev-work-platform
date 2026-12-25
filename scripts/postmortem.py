@@ -480,6 +480,26 @@ def classify(record: Dict) -> Dict:
             ev = fn(record)
             if ev:
                 hits.append((name, ev))
+        if not hits:
+            # 新工作流会落一个统一的 outcome（kind/stage/summary）；老记录没有这个字段，
+            # 仍走上面的显式检测器。outcome 只作兜底归类，不抢已有检测器的优先级。
+            outcome = record.get("outcome") or {}
+            okind = str(outcome.get("kind") or "")
+            outcome_map = {
+                "rounds_exhausted": "rounds_starved",
+                "model_gave_up": "locate_miss",
+                "locate_empty": "locate_miss",
+                "budget_exhausted": "stall_or_budget",
+                "stalled": "stall_or_budget",
+                "path_not_found": "path_not_found",
+                "patch_rejected": "search_miss",
+                "model_unavailable": "ai_unavailable",
+            }
+            if okind in outcome_map:
+                hits.append((outcome_map[okind], [
+                    f"outcome.kind={okind}（阶段 {outcome.get('stage') or '?'}）",
+                    str(outcome.get("summary") or "")[:180],
+                ]))
         key, ev = hits[0] if hits else ("model_no_patch",
                                        ["没有命中任何已知前因，按「只分析不给补丁」兜底"])
         also = [h[0] for h in hits[1:]]

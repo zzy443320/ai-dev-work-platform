@@ -17,6 +17,7 @@ from . import usage
 from .ai_model import AIModel
 from .analyzer import DefectAnalyzer
 from .artifact import ArtifactStore
+from .defect.workflow import DefectWorkflow
 from .fix_agent import FixAgent
 from .fixer import CodeFixer
 from .gate import apply_baseline, resolve_commands, run_gate
@@ -490,6 +491,8 @@ class AIDefectFixerPipeline:
         # 定位前先把详情/评论补齐：评论区是工单信息源的一部分，不能遗漏
         defect = self._enrich_ones_defect(defect)
 
+        extra: Dict = {}
+        outcome = None
         if self.analyzer is None:
             analysis = self._analysis_without_repo(defect)
             patch = _empty_patch("未配置仓库路径，未生成补丁")
@@ -499,59 +502,38 @@ class AIDefectFixerPipeline:
             agent: Dict = {"enabled": False, "conclusion": "agent_disabled",
                            "needs_human": True, "notes": ["未配置仓库路径，未进入修复循环"]}
         else:
-            _emit(emit, {"type": "stage", "stage": "locate", "status": "start",
-                         "defect": did, "detail": "关键词抽取 + git grep 扫描…"})
-            analysis = self.analyzer.analyze(defect, on_delta=on_delta)
-            print(f"  [analyze] category={analysis['category']} mode={analysis['ai_mode']} "
-                  f"blocks={analysis['block_count']}")
-            if analysis.get("ai_error"):
-                _emit(emit, {"type": "stage", "stage": "locate", "status": "warn",
-                             "defect": did,
-                             "detail": f"AI 分析异常：{analysis['ai_error'][:160]}"})
-            elif analysis.get("locate_empty"):
-                _emit(emit, {"type": "stage", "stage": "locate", "status": "warn",
-                             "defect": did,
-                             "detail": "未定位到嫌疑文件（护栏触发，不让模型盲猜）"})
-            else:
-                files = "、".join(analysis.get("suspect_files") or []) or "-"
-                _emit(emit, {"type": "stage", "stage": "locate", "status": "done",
-                             "defect": did,
-                             "detail": f"定位到 {len(analysis.get('suspect_files') or [])} 个嫌疑文件：{files}"})
-
-            # 修复前的页面现场**必须在动补丁之前抓**：它既进提案给人看，也是修复循环
-            # 唯一能拿到的运行时证据（循环本身只跑静态命令，不起 dev server）。
-            verify, page = self._page_evidence(did, defect, skip_verify, on_delta, emit)
-
-            agent = self._run_agent(defect, analysis, page, did, emit, verify,
-                                    should_cancel=should_cancel)
+            # 工作流统一编排：LocateService → 页面证据 → FixAgent 单一修复路径 →
+            # Oracle/证据判定 → PatchService 预览 → 闸门。pipeline 只负责外围 I/O。
+            state = DefectWorkflow(self).run_defect(
+                defect, skip_verify=skip_verify, on_delta=on_delta,
+                emit=emit, should_cancel=should_cancel,
+            )
+            analysis = state["analysis"]
+            patch = state["patch"]
+            gate = state["gate"]
+            verify = state["verify"]
+            agent = state["agent"]
+            outcome = state["outcome"]
+            extra.update({
+                "outcome": agent.get("outcome") or outcome.to_dict(),
+                "oracle": state["oracle"].to_dict(),
+                "evidence": state.get("evidence") or [],
+                "run_record": state.get("run_record") or {},
+            })
             art_id = self._repro_artifact(defect, agent)
             if art_id:
                 agent.setdefault("repro", {})["artifact_id"] = art_id
                 _emit(emit, {"type": "stage", "stage": "repro", "status": "done",
                              "defect": did,
                              "detail": f"复现用例已挂成产出物 {art_id}（采纳才会进仓库）"})
-            patch_text = agent.get("patch_text") or analysis.get("patch_text", "")
-            patch = self.fixer.preview(patch_text) if self.fixer else _empty_patch("无 fixer")
-            patch["patch_text"] = patch_text
-            if patch["ok"]:
-                _emit(emit, {"type": "stage", "stage": "patch", "status": "done",
-                             "defect": did,
-                             "detail": f"补丁构建成功：{len(patch.get('blocks') or [])} 个块 → "
-                                       f"{', '.join(patch.get('files') or [])}"})
-                gate = self._gate_of(agent, patch)
-            else:
-                reason = "；".join((patch.get("errors") or [])[:2]) or "补丁未构建成功"
-                _emit(emit, {"type": "stage", "stage": "patch", "status": "warn",
-                             "defect": did, "detail": f"没有可应用补丁：{reason}"})
-                gate = {"level": "none", "ok": False, "checks": [],
-                        "notes": ["补丁未构建成功，未执行验收"], "failed_checks": []}
+
         _emit(emit, {"type": "stage", "stage": "gate", "status": "done" if gate.get("ok") else "warn",
                      "defect": did,
                      "detail": f"验收闸门 level={gate.get('level')} ok={gate.get('ok')}"})
 
         proposal = self.proposals.create(
             defect=defect, analysis=analysis, patch=patch, gate=gate,
-            verify=verify, agent=agent,
+            verify=verify, agent=agent, extra=extra or None,
         )
         proposal["preflight"] = self.preflight
         kb_path = self.kb.record(defect, analysis, proposal)
@@ -582,6 +564,7 @@ class AIDefectFixerPipeline:
             "gate": gate,
             "verify": verify,
             "agent": agent,
+            "outcome": (agent.get("outcome") or outcome.to_dict()) if outcome else {},
             "proposal": proposal,
             "proposal_id": proposal["id"],
             "fix": {"status": proposal["status"], "conclusion": agent.get("conclusion")},
@@ -755,8 +738,8 @@ class AIDefectFixerPipeline:
     # ------------------------------------------------------- agentic 修复循环
     def _run_agent(self, defect: Dict, analysis: Dict, page: Dict, did: str,
                    emit, verify: Optional[Dict] = None,
-                   should_cancel=None) -> Dict:
-        """跑一次修复循环。任何意外都退回到「一次成型」的结果，而不是让整条流水线红。"""
+                   should_cancel=None, locate=None, oracle=None) -> Dict:
+        """跑一次修复循环。任何意外都退回到可解释的 error 结论，而不是让整条流水线红。"""
         if not self.agent_enabled or str(self.ai.mode) == "mock":
             return {"enabled": False, "conclusion": "agent_disabled",
                     "needs_human": False, "notes": [], "attempts": []}
@@ -799,14 +782,25 @@ class AIDefectFixerPipeline:
                              defect, did, verify or page),
                          page_look_fn=self._page_look_fn(defect, did, verify or page),
                          api_probe_fn=self._api_probe_fn())
+        locate_windows = {}
+        if locate is not None:
+            if hasattr(locate, "windows"):
+                locate_windows = dict(locate.windows or {})
+            elif isinstance(locate, dict):
+                locate_windows = dict(locate.get("windows") or {})
+        oracle_dict = {}
+        if oracle is not None:
+            oracle_dict = oracle.to_dict() if hasattr(oracle, "to_dict") else dict(oracle or {})
         try:
             with usage.step("fix_agent"):
                 result = agent.run(defect, seed={
                     "analysis": analysis, "page": page,
                     "rework": rework,
+                    "oracle": oracle_dict,
+                    "locate_windows": locate_windows,
                     "description": defect.get("description") or defect.get("desc") or ""})
         except Exception as e:
-            print(f"  [agent] 异常，退回一次成型结果: {e}")
+            print(f"  [agent] 异常，结束本次修复循环: {e}")
             _emit(emit, {"type": "stage", "stage": "agent", "status": "fail",
                          "defect": did, "detail": f"修复循环异常：{e}"})
             return {"enabled": True, "conclusion": "error", "needs_human": True,

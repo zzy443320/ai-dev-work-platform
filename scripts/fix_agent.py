@@ -59,8 +59,14 @@ REPRO_CHECK_NAME = "repro"
 # 或 grep 完再读）。按顺序执行掉比丢掉划算——丢掉就是白烧一轮预算（见
 # `parse_embedded_actions` 的事故注释）。上限只是防它把一条回复写成工具清单。
 MAX_ACTIONS_PER_REPLY = 3
-MAX_FEEDBACK_CHARS = 6000
+# 与 RepoReader.MAX_READ_CHARS（12000）对齐：以前这里只回喂 6000 字符，
+# 而且把 read_file 末尾的「继续从第 N 行读」提示也截掉了，大文件只能被拆成
+# 更多轮去读——轮次预算就是这么被烧光的。
+MAX_FEEDBACK_CHARS = 12000
 MAX_DIFF_CHARS = 4000
+# 定位阶段已读窗口进入种子上下文的预算：让 agent 复用原文，而不是从零再 grep/read
+LOCATE_SEED_PER_FILE = 4000
+LOCATE_SEED_TOTAL = 14000
 
 CONCLUSION_VERIFIED = "verified"            # 基线红的跑绿了、且没弄坏别的
 CONCLUSION_GREEN = "checks_pass"            # 基线本来就全绿，改完仍全绿（弱一点的正确性）
@@ -413,6 +419,9 @@ class FixAgent:
         # 只在轮次边界读它，绝不在模型调用/沙箱命令中途砍——那会留下半截沙箱。
         self.should_cancel = should_cancel
         self.max_rounds = _int(self.cfg.get("max_rounds"), DEFAULT_MAX_ROUNDS, 1, 24)
+        # 最后一轮「0 次补丁尝试就 give_up」时，若时间预算还有富余，额外给几轮补查+交补丁：
+        # 这个分支只发生在轮次刚好耗尽时，不会改变正常轮次里的认输语义。
+        self.give_up_grace_rounds = _int(self.cfg.get("give_up_grace_rounds"), 2, 0, 4)
         self.deadline_seconds = _int(self.cfg.get("deadline_seconds"),
                                      DEFAULT_DEADLINE_SECONDS, 30, 1800)
         self.max_stall = _int(self.cfg.get("max_stall"), DEFAULT_MAX_STALL, 1, 8)
@@ -491,6 +500,7 @@ class FixAgent:
             "verified_via": "",
             "rework_ref": {},
             "suggested_commands": [],
+            "oracle": dict(seed.get("oracle") or {}),
             "elapsed_seconds": 0.0,
             "started_at": _now(),
             "stall_counts": {},
@@ -574,9 +584,13 @@ class FixAgent:
         self._last_ask_error = ""
         # 到目前交过几次补丁（`_prompt` 要在「倒数第二轮」提醒里用，见那处注释）
         self._patch_attempts = 0
+        # 最后一轮认输时可能临时追加的宽限轮次（见 give_up 处理处）
+        self._extra_rounds_granted = 0
 
         try:
-            for rnd in range(1, self.max_rounds + 1):
+            rnd = 0
+            while rnd < self.max_rounds + self._extra_rounds_granted:
+                rnd += 1
                 result["rounds"] = rnd
                 if _cancel_requested(self.should_cancel):
                     conclusion = CONCLUSION_CANCELLED
@@ -619,6 +633,31 @@ class FixAgent:
                 self._model_failures = 0
                 action = parse_action(text)
                 if action and action.get("give_up"):
+                    limit_now = self.max_rounds + self._extra_rounds_granted
+                    # 现实里的典型死法：第 7/7 轮时模型还差一次读取，被「最后一轮禁止调工具」
+                    # 逼着 give_up，整单 0 次补丁尝试。时间还有富余就给一次「补查+交补丁」
+                    # 的宽限，而不是直接把还没干活的工单判成不收敛。
+                    if (not attempts and rnd >= limit_now and self.give_up_grace_rounds > 0
+                            and self._extra_rounds_granted == 0
+                            and deadline.left() > 30):
+                        self._extra_rounds_granted = self.give_up_grace_rounds
+                        result["extra_rounds_granted"] = self.give_up_grace_rounds
+                        result["trace"].append({
+                            "round": rnd, "kind": "grace",
+                            "reason": _clip(action.get("reason", ""), 200)})
+                        self._stage(
+                            f"第 {rnd} 轮 0 补丁尝试就认输：时间仍有富余，追加 "
+                            f"{self.give_up_grace_rounds} 轮宽限补查/交补丁",
+                            status="warn")
+                        context.append(
+                            f"### 系统（第 {rnd} 轮 · 认输被暂缓）\n"
+                            f"你还没有提交过任何补丁（0 次补丁尝试），而时间预算仍剩 "
+                            f"{int(max(0, deadline.left()))}s。按规则暂不接受这次认输，"
+                            f"额外给 {self.give_up_grace_rounds} 轮：本轮可以继续用 "
+                            "repo_grep / repo_read 补齐缺的原文，下一轮必须交出 "
+                            "SEARCH/REPLACE 补丁；如果仍然缺信息，请把「缺哪个文件/哪条"
+                            "证据」写成具体阻塞项，而不是只给 give_up 理由。")
+                        continue
                     conclusion = CONCLUSION_STALLED
                     gave_up = action.get("reason", "")
                     result["notes"].append("模型主动认输转人工：" + gave_up[:300])
@@ -704,7 +743,8 @@ class FixAgent:
                         # 说明不了"该前端改"。所以多给一轮，专门问它：这是真修法，还是
                         # 等上游改之前的兼容层？两种答案都有地方放，不会被挤进 give_up。
                         if (attempt.get("contract_surface") and not self.verdict
-                                and not verdict_asked and rnd < self.max_rounds):
+                                and not verdict_asked
+                                and rnd < self.max_rounds + self._extra_rounds_granted):
                             verdict_asked = True
                             context.append(
                                 "### 系统（补丁已通过验证）\n命令与判据都绿了，可以收口。"
@@ -736,6 +776,7 @@ class FixAgent:
             sandbox.close()
 
         result["attempts"] = attempts
+        result["max_rounds"] = self.max_rounds + self._extra_rounds_granted
         result["stall_counts"] = {k[:60]: v for k, v in stall.items()}
         best: Optional[Dict] = None
         for a in attempts:
@@ -814,7 +855,8 @@ class FixAgent:
     def _ask(self, reader: RepoReader, context: List[str], rnd: int,
              deadline: _Deadline, result: Dict) -> Optional[str]:
         prompt = self._prompt(reader, context, rnd, deadline)
-        self._stage(f"模型分析并动手（第 {rnd}/{self.max_rounds} 轮，"
+        limit = self.max_rounds + int(getattr(self, "_extra_rounds_granted", 0))
+        self._stage(f"模型分析并动手（第 {rnd}/{limit} 轮，"
                     f"剩余 {int(max(0, deadline.left()))}s）")
         buf: List[str] = []
 
@@ -850,12 +892,13 @@ class FixAgent:
     def _prompt(self, reader: RepoReader, context: List[str], rnd: int,
                 deadline: _Deadline) -> str:
         left = int(max(0, deadline.left()))
+        limit = self.max_rounds + int(getattr(self, "_extra_rounds_granted", 0))
         has_browser = self.page_look_fn is not None
         parts = [
             "## 任务\n处理下面这条缺陷工单。你可以用工具查仓库、提交候选补丁、"
             "在沙箱里跑命令。每提交一次补丁，系统都会给你**真实的**验证结果。\n\n"
             "### 可用工具\n" + _tools_text(browser=has_browser)
-            + f"\n\n轮次预算：{self.max_rounds} 轮。**每一次你的回复都算一轮**（查代码也算），"
+            + f"\n\n轮次预算：{limit} 轮。**每一次你的回复都算一轮**（查代码也算），"
             "所以「一轮多给几个动作」直接决定你能查多少代码。",
             READ_RULES,
             PATCH_RULES,
@@ -867,23 +910,23 @@ class FixAgent:
         if has_browser:
             # 别用 .format：本节里有 JSON 花括号，format 会把它们当格式字段解析
             parts.insert(5, BROWSER_RULES.replace("{max_looks}", str(self.looks_max)))
-        if rnd >= self.max_rounds:
+        if rnd >= limit:
             parts.append("## 最后一轮\n这是本轮缺陷能用的最后一轮。**不要再调用工具**："
                          "要么给出你认为最佳的一份 SEARCH/REPLACE 补丁，要么 give_up 说明卡在哪。")
-        elif rnd >= self.max_rounds - 1 and not self._patch_attempts:
+        elif rnd >= limit - 1 and not self._patch_attempts:
             # ⭐ 倒数第二轮、且一次补丁都还没交 → 模型正踩在「查不完就只能认输」的边缘上。
             # 215890 二次重放（2026-10-16）就是这样：7 轮里 5 轮一次只读一个文件，
             # 到最后一轮被规则禁止调用工具，只能 give_up —— 而它离真凶只差 1 次读
             # （脚本段 281-718 行没读到）。这一轮把机制向它说清楚：本轮还能读（可一次给
             # 2~3 个动作），下一轮只能交补丁。
             parts.append(
-                f"## 倒数第二轮（还剩 {self.max_rounds - rnd} 轮 / {left}s）\n"
+                f"## 倒数第二轮（还剩 {limit - rnd} 轮 / {left}s）\n"
                 "⚠ **下一轮就是最后一轮，而最后一轮不能再调用工具**（只能交补丁或 give_up）。\n"
                 "所以本轮把你**还差的上下文一次读完**：一轮可以给 2~3 个动作（例如同时读某个"
                 "文件的脚本段、再搜一个事件名/属性名），下一轮必须交出 SEARCH/REPLACE 补丁。\n"
                 "如果现在信息已经够了，也可以本轮直接交补丁。")
         else:
-            parts.append(f"## 现在（第 {rnd} 轮，剩余 {self.max_rounds - rnd} 轮 / {left}s，"
+            parts.append(f"## 现在（第 {rnd} 轮，剩余 {limit - rnd} 轮 / {left}s，"
                          "本轮最多可给 3 个动作）\n按协议继续。")
         return "\n\n".join(parts)
 
@@ -914,6 +957,37 @@ class FixAgent:
         if cand:
             lines.append("## 一次成型阶段留下的候选补丁（未经验证，可能带错）\n"
                          + _clip(cand, 4000))
+        oracle = seed.get("oracle") or {}
+        if isinstance(oracle, dict) and (oracle.get("summary") or oracle.get("required_evidence")):
+            o_lines = ["## 验收判据（Oracle，先立判据再修）",
+                       f"- 缺陷类型：{oracle.get('kind') or 'generic'}"]
+            if oracle.get("summary"):
+                o_lines.append(f"- 判据：{oracle['summary']}")
+            if oracle.get("required_evidence"):
+                o_lines.append("- 期望证据：" + "；".join(
+                    str(x) for x in (oracle.get("required_evidence") or [])[:6]))
+            if oracle.get("weak_evidence"):
+                o_lines.append("- 弱证据（仅这些不足以宣称修好）：" + "；".join(
+                    str(x) for x in (oracle.get("weak_evidence") or [])[:4]))
+            lines.append("\n".join(o_lines))
+        wins = seed.get("locate_windows") or {}
+        if isinstance(wins, dict) and wins:
+            # ⭐ 定位阶段已经真读过这些文件——直接交给修复循环复用，别再让模型
+            # 从零 grep/read 一遍（那会重复烧掉有限轮次）。仍允许用工具补查。
+            w_lines = ["## 定位阶段已读取的文件窗口（真实原文，可直接引用；不足再用 repo_* 工具查）"]
+            used = 0
+            for rel, body in list(wins.items()):
+                if used >= LOCATE_SEED_TOTAL:
+                    break
+                text = str(body or "")
+                if not text.strip():
+                    continue
+                room = min(LOCATE_SEED_PER_FILE, LOCATE_SEED_TOTAL - used)
+                piece = _clip(text, room)
+                w_lines.append(f"### {rel}\n```\n{piece}\n```")
+                used += len(piece)
+            if len(w_lines) > 1:
+                lines.append("\n".join(w_lines))
         if self.precedents.strip():
             lines.append(
                 "## 同类历史缺陷的先例（**只作参考，不是标准答案**）\n"

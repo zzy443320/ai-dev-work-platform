@@ -468,6 +468,10 @@ def detect_non_frontend(analysis: Dict, block_count: int = 0) -> bool:
 
 
 class DefectAnalyzer:
+    # 标记本类支持「只定位、不产补丁」：工作流在 agent 启用时以 produce_patch=False
+    # 调用，消除「一次成型补丁」与 agentic 修复并行的双轨。
+    supports_locate_only = True
+
     def __init__(
         self,
         repo_path: str,
@@ -494,9 +498,19 @@ class DefectAnalyzer:
         self._grep_dropped: List[str] = []  # 本机 grep 超时/失败而没真正搜过的词
         self._comments_text = ""  # 评论区正文，analyze() 每轮重算
         self._screen_text = ""  # 截图识图文字，analyze() 每轮重算
+        # 本轮定位真正读到的文件窗口（路径 → 原文）。工作流把它交给修复循环复用，
+        # 避免 agent 从零 grep/read 再烧一遍轮次。
+        self.last_windows: Dict[str, str] = {}
 
     # ------------------------------------------------------------------ public
-    def analyze(self, defect: Dict, on_delta=None) -> Dict:
+    def analyze(self, defect: Dict, on_delta=None, produce_patch: bool = True) -> Dict:
+        """定位缺陷。
+
+        `produce_patch=False` 时只做定位（关键词/检索/窗口/证据），不调模型生成
+        一次成型补丁——agentic 修复循环启用时由 LocateService 这样调用；旧链路、
+        mock 模式或专项测试仍可保持 `produce_patch=True` 的完整行为。
+        """
+        self.last_windows = {}
         title = defect.get("title", "")
         desc = strip_html(self._defect_desc(defect))
         text = f"{title}\n{desc}"
@@ -620,6 +634,38 @@ class DefectAnalyzer:
                 "不要据此认定「全仓都没有」："
                 + "、".join(str(m) for m in missed[:8])
             ] + meta
+
+        # 只定位模式：定位阶段不再调模型生成一次成型补丁（避免与 agentic 修复双轨），
+        # 已读窗口保存在 self.last_windows 供 LocateService 传给修复循环复用。
+        self.last_windows = dict(snippets)
+        if not produce_patch:
+            return {
+                "defect_id": defect.get("id") or defect.get("issueUUID"),
+                "title": title,
+                "keywords": keywords,
+                "suspect_files": suspect_files,
+                "read_files": list(snippets),
+                "locate_empty": not snippets,
+                "phrases": phrases,
+                "phrase_hits": {rel: info["lines"][:6]
+                                for rel, info in (content_hits or {}).items()},
+                "locate_retry": "",
+                "patch_retry": "",
+                "truncation": meta,
+                "root_cause": "",
+                "category": "其他",
+                "explanation": "",
+                "prevention": "",
+                "non_frontend": False,
+                "patch_text": "",
+                "patch_blocks": [],
+                "patch_canonical": "",
+                "parse_errors": [],
+                "block_count": 0,
+                "ai_mode": getattr(self.ai, "mode", "unknown"),
+                "ai_error": "",
+                "locate_only": True,
+            }
 
         prompt = self._build_prompt(defect, snippets, meta)
         # reasoning 模型（deepseek-flash 等）的隐藏推理 token 与正式回答共享
@@ -823,6 +869,7 @@ class DefectAnalyzer:
                  "（可能是嫌疑窗口不足以确定改法，需补充上下文）")
             ] + parse_errors
 
+        self.last_windows = dict(snippets)
         return {
             "defect_id": defect.get("id") or defect.get("issueUUID"),
             "title": title,
@@ -1646,60 +1693,96 @@ class DefectAnalyzer:
                       max_hits: int = 10, noise_files: int = 8) -> Dict[str, Dict]:
         """按原文串搜代码文件，返回 {rel: {phrase, lines, samples}}。
 
-        走 `git grep -F`（固定串：中文安全、天然跳二进制与 .gitignore、含未跟踪
-        文件），并用 pathspec 限定代码扩展名——文档/设计稿里的同名字符串不是
-        改动点，混进来只会占掉宝贵的窗口名额。
-
-        两道闸门：
-        - **早停**：命中文件够了就收手，不为每个短语各扫一遍大仓（实测 5 个
-          短语全扫要 52s）；
-        - **泛词丢弃**：单个短语命中文件数 > noise_files 说明它是通用词
-          （「自定义」这类），整条丢弃——它没有定位价值，只会挤掉真正的证据。
+        单次 `git grep -nIF -e ph1 -e ph2 …` 批量扫完所有短语（不再是逐短语各扫
+        一遍大仓），再按文件聚合：
+        - 注释行不参与命中（`// 智能工作台` 这种注释会把无关文件置顶）；
+        - 泛词按“命中文件数 > noise_files”整条丢弃；
+        - 选文件时优先覆盖多个短语的组件文件，locale/文档类文件后置——但仍可入选
+          （i18n 文案缺陷的改动点本来就在语言包里）。
         """
-        pathspecs = [":(glob)**/" + g for g in self._CODE_GLOBS]
-        hits: Dict[str, Dict] = {}
+        phrases = _dedupe([str(p) for p in (phrases or []) if str(p).strip()])
         self._noisy_phrases: List[str] = []
+        if not phrases:
+            return {}
+        pathspecs = [":(glob)**/" + g for g in self._CODE_GLOBS]
+        cmd = ["git", "-C", str(self.repo_path), "-c", "core.quotePath=false",
+               "grep", "-nIF", "--untracked"]
         for ph in phrases:
-            if len(hits) >= max_files:
-                break
+            cmd += ["-e", ph]
+        cmd += ["--", *pathspecs, *_GREP_EXCLUDES]
+        try:
+            r = subprocess.run(cmd, capture_output=True, timeout=60)
+        except Exception:
+            return {}
+        if r.returncode not in (0, 1):
+            return {}
+
+        ordered = sorted(phrases, key=len, reverse=True)
+        per_phrase: Dict[str, Dict[str, Dict]] = {ph: {} for ph in phrases}
+        for ln in r.stdout.decode("utf-8", "replace").splitlines():
+            parts = ln.split(":", 2)
+            if len(parts) < 3:
+                continue
+            rel = parts[0].replace("\\", "/")
             try:
-                r = subprocess.run(
-                    ["git", "-C", str(self.repo_path), "-c", "core.quotePath=false",
-                     "grep", "-nIF", "--untracked", "-e", ph, "--",
-                     *pathspecs, *_GREP_EXCLUDES],
-                    capture_output=True, timeout=40)
-            except Exception:
+                no = int(parts[1])
+            except ValueError:
                 continue
-            if r.returncode not in (0, 1):
+            text = parts[2]
+            matched = next((ph for ph in ordered if ph in text), None)
+            if not matched:
                 continue
-            found: Dict[str, Dict] = {}
-            for ln in r.stdout.decode("utf-8", "replace").splitlines():
-                parts = ln.split(":", 2)
-                if len(parts) < 3:
-                    continue
-                rel = parts[0].replace("\\", "/")
-                try:
-                    no = int(parts[1])
-                except ValueError:
-                    continue
-                item = found.setdefault(
-                    rel, {"phrase": ph, "kind": "phrase",
-                          "lines": [], "samples": []})
-                if len(item["lines"]) < max_hits:
-                    item["lines"].append(no)
-                    item["samples"].append(parts[2].strip()[:160])
-                # 已经明显是泛词了，没必要再收集
-                if len(found) > noise_files:
-                    break
-            if len(found) > noise_files:
+            stripped = text.strip()
+            if stripped.startswith(("//", "/*", "* ", "<!--")):
+                continue
+            files = per_phrase.setdefault(matched, {})
+            item = files.setdefault(
+                rel, {"phrase": matched, "kind": "phrase",
+                      "lines": [], "samples": [], "phrases": set()})
+            item["phrases"].add(matched)
+            if no not in item["lines"] and len(item["lines"]) < max_hits:
+                item["lines"].append(no)
+                item["samples"].append(stripped[:160])
+
+        # 泛词闸门 + 按文件聚合（一个文件可命中多个短语）
+        merged: Dict[str, Dict] = {}
+        first_seen: Dict[str, int] = {}
+        for idx, ph in enumerate(phrases):
+            files = per_phrase.get(ph) or {}
+            if len(files) > noise_files:
                 self._noisy_phrases.append(ph)
                 continue
-            for rel, info in found.items():
-                if rel in hits:
+            for rel, info in files.items():
+                first_seen.setdefault(rel, idx)
+                cur = merged.get(rel)
+                if cur is None:
+                    merged[rel] = {
+                        "phrase": info["phrase"], "kind": "phrase",
+                        "lines": list(info["lines"]),
+                        "samples": list(info["samples"]),
+                        "phrases": set(info["phrases"]),
+                    }
                     continue
-                hits[rel] = info
-                if len(hits) >= max_files:
-                    break
+                cur["phrases"].update(info["phrases"])
+                # 主短语取更长的那个，便于 key_refs 反解词条定义
+                if len(info["phrase"]) > len(cur["phrase"]):
+                    cur["phrase"] = info["phrase"]
+                for line_no, sample in zip(info["lines"], info["samples"]):
+                    if line_no not in cur["lines"] and len(cur["lines"]) < max_hits:
+                        cur["lines"].append(line_no)
+                        cur["samples"].append(sample)
+
+        def _rank(rel: str) -> tuple:
+            info = merged[rel]
+            low = rel.lower()
+            dead = 1 if (_LOCALE_RE.search(rel) or _DOC_RE.search(rel) or low.endswith(".json")) else 0
+            return (dead, -len(info["phrases"]), -len(info["lines"]), first_seen.get(rel, 999), rel)
+
+        hits: Dict[str, Dict] = {}
+        for rel in sorted(merged, key=_rank)[:max_files]:
+            info = merged[rel]
+            info.pop("phrases", None)
+            hits[rel] = info
         return hits
 
     def _key_refs_scan(self, hits: Dict[str, Dict], max_files: int = 2,

@@ -87,6 +87,9 @@ def _summarize_results(pipeline, results: list) -> list:
             "agent_rounds": (prop.get("agent") or {}).get("rounds", 0),
             "agent_attempts": len((prop.get("agent") or {}).get("attempts") or []),
             "agent_needs_human": bool((prop.get("agent") or {}).get("needs_human")),
+            # 统一结论（领域层）：kind/stage/summary，前端与外部脚本都读这一份语义
+            "outcome_kind": (prop.get("outcome") or {}).get("kind", ""),
+            "outcome_summary": (prop.get("outcome") or {}).get("summary", ""),
             "errors": (patch.get("errors") or [])[:4],
             "warnings": (patch.get("warnings") or [])[:4],
             "verify_status": (r.get("verify") or {}).get("status"),

@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 from .apply_ops import restore_written, write_and_gate
-from .patch_engine import build_patch, parse_blocks
+from .defect.patch import PatchService
 
 
 class RepoNotUsable(Exception):
@@ -81,41 +81,11 @@ class CodeFixer:
 
     # -------------------------------------------------------------- preview
     def preview(self, patch_text: str) -> Dict:
-        """Build the diff in memory. Writes nothing."""
-        blocks, parse_errors = parse_blocks(patch_text)
-        result = build_patch(str(self.repo_path), blocks)
-        return {
-            "ok": result.ok,
-            "blocks": [
-                {
-                    "file_path": b.file_path,
-                    "search": b.search,
-                    "replace": b.replace,
-                    "match_mode": b.match_mode,
-                    "match_start": b.match_start,
-                }
-                for b in blocks
-            ],
-            "changes": [
-                {
-                    "file_path": c.file_path,
-                    "applied_blocks": c.applied_blocks,
-                    "error": c.error,
-                    "warnings": c.warnings,
-                    "diff": c.diff(),
-                    "stats": c.stats(),
-                }
-                for c in result.changes
-            ],
-            "errors": list(dict.fromkeys(result.errors + parse_errors)),
-            "rejected": result.rejected,
-            "warnings": result.warnings,
-            "combined_diff": result.combined_diff(),
-            "files": result.files(),
-            "patched_contents": {
-                c.file_path: c.patched for c in result.changes if c.ok and c.patched
-            },
-        }
+        """Build the diff in memory. Writes nothing.
+
+        与流水线共用 `defect.patch.PatchService`，保证「提案预览」与「工作流
+        试构建」走同一套 SEARCH/REPLACE 解析与拒绝口径。"""
+        return PatchService(str(self.repo_path)).preview(patch_text)
 
     # ---------------------------------------------------------------- apply
     def apply(self, proposal: Dict, force_gate: bool = False) -> Dict:

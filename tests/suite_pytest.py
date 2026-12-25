@@ -44,6 +44,7 @@ PIPELINE = [
     "check_apicontract.py",       # 契约护栏与后端归因证据：误拦/漏拦、编造引用、探测只回结构
     "check_artifact_diff.py",
     "check_patch_fallback.py",
+    "check_defect_architecture.py",
     "check_kb_patterns.py",
     "check_changelog.py",
     "check_pure_js.py",           # 前端纯函数直调（步骤条推导 + Markdown 渲染），需要 node

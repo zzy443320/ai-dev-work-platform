@@ -56,7 +56,8 @@ class ProposalStore(JsonRecordStore):
 
     # ---------- write ----------
     def create(self, defect: Dict, analysis: Dict, patch: Dict, gate: Dict,
-               verify: Optional[Dict] = None, agent: Optional[Dict] = None) -> Dict:
+               verify: Optional[Dict] = None, agent: Optional[Dict] = None,
+               extra: Optional[Dict] = None) -> Dict:
         now = datetime.now().isoformat(timespec="seconds")
         if patch.get("ok"):
             status = STATUS_PENDING if gate.get("ok", True) else STATUS_GATE_FAILED
@@ -80,6 +81,11 @@ class ProposalStore(JsonRecordStore):
             "decision": {},
             "kb_path": "",
         }
+        # 领域层附加信息（统一结论 / 验收判据 / 证据清单 / 运行记录）——按需合并，
+        # 不覆盖既有契约字段；老提案没有这些字段时前端照旧工作。
+        for k, v in (extra or {}).items():
+            if k not in proposal:
+                proposal[k] = v
         # 提案 id 精确到秒：同一条工单在同一秒内跑两次会撞同一个文件名。create 是整份
         # 写入（不是读-改-写），但仍在锁内，避免与并发的 update 交叉。
         with self._lock:
