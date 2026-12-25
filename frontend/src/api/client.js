@@ -146,6 +146,16 @@ export const api = {
   mcpTest: (payload) => http.post('/api/extensions/mcp/test', payload),
   mcpSave: (payload) => http.post('/api/extensions/mcp', payload),
 
+  // 日志（事件追踪）：读本机 logs/events.jsonl、轻量概览、清空
+  logsList: (params = {}) => {
+    const qs = new URLSearchParams(
+      Object.entries(params).filter(([, v]) => v !== undefined && v !== null && v !== '')
+    ).toString()
+    return http.get('/api/logs' + (qs ? `?${qs}` : ''))
+  },
+  logsSummary: () => http.get('/api/logs/summary'),
+  clearLogs: () => http.post('/api/logs/clear', {}),
+
   // 资源汇总板（需求文档链接 / 各环境地址）：整板读写，见 web/routers/resources.py
   resources: () => http.get('/api/resources'),
   saveResources: (payload) => http.post('/api/resources', payload),

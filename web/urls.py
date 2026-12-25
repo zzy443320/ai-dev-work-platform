@@ -4,6 +4,7 @@
 所以 web/server.py 只要 include 本模块，中间件与挂载就会生效。
 """
 
+import traceback
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -63,6 +64,21 @@ def _origin_tuple(raw: str) -> str:
 def _rejected(request: Request, why: str) -> JSONResponse:
     """拒绝原因同时打到控制台——本机工具没有日志框架，print 就是审计日志。"""
     print(f"[web] 403 {request.method} {request.url.path} —— {why}")
+    # 跨源/非本机 Host 的请求是安全审计信号，记进事件日志（日志页可见）
+    try:
+        from scripts import event_log
+        url = request.url
+        event_log.log_event(
+            "warn", "web", "WEB_403_ORIGIN",
+            f"403 {request.method} {url.path} —— {why}",
+            ctx={"方法": request.method, "路径": url.path,
+                 "Host": url.netloc,
+                 "Origin": request.headers.get("origin") or "",
+                 "Referer": request.headers.get("referer") or ""},
+            hint="跨源请求被同源闸门拒绝，未执行任何写入；若这是你自己打开的页面，请用 http://127.0.0.1:8765 访问。",
+        )
+    except Exception:
+        pass
     return JSONResponse(
         {"error": f"拒绝访问：{why}。本服务只接受来自本机界面的同源请求，"
                   f"请在浏览器打开 http://127.0.0.1:{request.url.port or 8765}"},
@@ -79,6 +95,9 @@ def install(app) -> None:
     """
     app.middleware("http")(local_only_guard)
     app.middleware("http")(static_cache_policy)
+    # 事件捕获放最外层（后注册的在外层）：既能看到被闸门挡下的 403，
+    # 也能兜住所有端点抛出的异常并记完整堆栈
+    app.middleware("http")(event_capture)
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
     app.mount("/screenshots", StaticFiles(directory=str(SCREENSHOT_DIR)), name="screenshots")
     # 问答附件的预览通道（只读）：文件名由服务端生成，用户给的名字只作展示
@@ -109,6 +128,76 @@ async def local_only_guard(request: Request, call_next):
         return _rejected(request, f"Sec-Fetch-Site：{site}")
 
     return await call_next(request)
+
+
+# 路径 → 模块名：只做粗粒度归属，用来在日志里按模块筛选
+_API_MODULE = (
+    ("/api/chat", "chat"),
+    ("/api/team", "team"),
+    ("/api/selftest", "selftest"),
+    ("/api/proposals", "defect"),
+    ("/api/probe", "defect"),
+    ("/api/run", "defect"),
+    ("/api/artifacts", ""),
+    ("/api/settings", "config"),
+    ("/api/resources", "resources"),
+    ("/api/tasks", ""),
+)
+
+
+def _module_for_path(path: str) -> str:
+    for prefix, mod in _API_MODULE:
+        if path.startswith(prefix):
+            return mod
+    return ""
+
+
+async def event_capture(request: Request, call_next):
+    """服务端报错捕获：未捕获异常记完整堆栈；端点自己回的 5xx 也记一条。
+
+    只覆盖 `/api/*`（静态资源 404 不算事件），且排除 `/api/logs*`——读日志/清空
+    日志本身失败时若再写日志，会和清理操作互相触发。写日志失败静默吞掉。
+    """
+    path = request.url.path
+    if not path.startswith("/api/") or path.startswith("/api/logs"):
+        return await call_next(request)
+    try:
+        from scripts import event_log
+    except Exception:
+        return await call_next(request)
+
+    try:
+        with event_log.capture_request() as logged:
+            try:
+                response = await call_next(request)
+            except Exception as exc:
+                detail = traceback.format_exc()
+                event_log.log_event(
+                    "error", "web", "WEB_500",
+                    f"未捕获异常：{request.method} {path} → {type(exc).__name__}: {exc}",
+                    module=_module_for_path(path),
+                    ctx={"方法": request.method, "路径": path,
+                         "异常": f"{type(exc).__module__}.{type(exc).__name__}"},
+                    hint="查看原始详情里的堆栈定位具体行；重启服务后仍会复现请截图反馈。",
+                    detail=detail,
+                )
+                raise
+    except Exception:
+        raise
+
+    if response.status_code >= 500 and not logged:
+        # 端点自己回了 5xx、但此前没有任何具体事件：补一条只有状态码的
+        # WEB_500，保证「服务端报错」不会漏记。
+        code = f"WEB_{int(response.status_code)}"
+        event_log.log_event(
+            "error", "web", code,
+            f"{response.status_code} {request.method} {path}",
+            module=_module_for_path(path),
+            ctx={"方法": request.method, "路径": path,
+                 "状态": response.status_code},
+            hint="服务端返回 5xx；若同一路径反复出现，按事件码聚合后优先排查。",
+        )
+    return response
 
 
 async def static_cache_policy(request: Request, call_next):

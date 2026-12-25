@@ -98,6 +98,8 @@ def serve(*, kb=None, settings: dict | None = None, keep: bool = False,
         "REPO_PATH": str(dirs["repo"]),
         # 资源汇总板：不指走的话用例会读到/写到你真实的那份 resources.json
         "RESOURCE_FILE": str(root / "resources.json"),
+        # 事件日志：指到临时目录，否则用例会写进你真实的 logs/events.jsonl
+        "LOG_DIR": str(root / "logs"),
         "PYTHONIOENCODING": "utf-8",
     })
     env.update(extra_env or {})

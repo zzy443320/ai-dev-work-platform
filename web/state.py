@@ -55,8 +55,11 @@ TEAM_DIR = _data_dir("TEAM_DIR", PROJECT_ROOT / "team_runs")
 CHAT_DIR = _data_dir("CHAT_DIR", PROJECT_ROOT / "chat_sessions")
 # 问答附件（用户粘贴/上传的图片与文本）：一个附件一个文件 + 一份 .meta.json
 ATTACH_DIR = _data_dir("ATTACH_DIR", PROJECT_ROOT / "attachments")
+# 事件日志（错误与关键动作，append-only JSONL）：日志模块唯一数据源，
+# 真正的读写在内 scripts/event_log.py（它也认同一个 LOG_DIR）
+LOG_DIR = _data_dir("LOG_DIR", PROJECT_ROOT / "logs")
 for _d in (KB_DIR, SCREENSHOT_DIR, PROPOSAL_DIR, ARTIFACT_DIR, TEAM_DIR, CHAT_DIR,
-           ATTACH_DIR):
+           ATTACH_DIR, LOG_DIR):
     _d.mkdir(parents=True, exist_ok=True)
 # 更新日志：项目根的纯文本，界面右上角「更新」入口的唯一数据源
 CHANGELOG_FILE = PROJECT_ROOT / "CHANGELOG.md"

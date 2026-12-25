@@ -77,6 +77,9 @@ SELF_CONTAINED = [
     "check_vue_resources_ui.py",
     # 自测（用例 / 需求 / Figma 三条链路）：页签 + 判定表三态 + Mock 下不许出现「通过」
     "check_vue_selftest_ui.py",
+    # 日志（事件追踪）：概览 / 筛选 / 链路 / 实时轮询 / 前端报错上报 / 清空轮转
+    "check_vue_logs_ui.py",
+    "check_event_log.py",
     "check_vue_settings_ui.py",
     "check_chat.py",
     "check_usage.py",

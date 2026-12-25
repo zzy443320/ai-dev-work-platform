@@ -22,6 +22,7 @@ from web.state import (PROJECT_ROOT, SCREENSHOT_DIR, _acquire_run, _as_bool, _as
                        _mcp_toolkit, _pipeline_config, _release_run,
                        _run_progress, _run_snapshot, _skills_text)
 from web.streaming import _sse
+from scripts import event_log  # noqa: E402
 from scripts import usage  # noqa: E402
 from scripts.ai_model import AIModel  # noqa: E402
 from scripts.artifact import ArtifactStore  # noqa: E402
@@ -186,14 +187,28 @@ async def figma_fetch(req: Request):
             client = FigmaClient(token)
             return await run_in_threadpool(client.fetch, url, node_id)
         except FigmaError as e:
+            event_log.log_event(
+                "warn", "figma", "FIGMA_FETCH_FAILED", f"Figma 拉取失败：{e}",
+                module="reqdev", ctx={"链接": url[:120], "通道": "官方 API"},
+                hint="令牌过期 / 无该文件权限时常见；重新填 Token 或改用浏览器打开登录后再拉。",
+            )
             raise HTTPException(502, f"Figma 拉取失败: {e}")
     if not _as_bool(body.get("browser_fallback"), True):
         raise HTTPException(400, "没有可用的 Figma Token，请在设置里填写后再拉取")
     try:
         return await run_in_threadpool(_figma_fetch_via_browser, url, node_id)
     except FigmaError as e:
+        event_log.log_event(
+            "warn", "figma", "FIGMA_FETCH_FAILED", f"Figma 拉取失败：{e}",
+            module="reqdev", ctx={"链接": url[:120], "通道": "浏览器兜底"},
+            hint="浏览器通道未登录或公告被拦；先在内嵌看稿里登录一次再拉。",
+        )
         raise HTTPException(502, f"Figma 拉取失败: {e}")
     except Exception as e:
+        event_log.log_event(
+            "error", "figma", "FIGMA_BROWSER_FAILED", f"Figma 浏览器通道失败：{e}",
+            module="reqdev", ctx={"链接": url[:120]},
+        )
         raise HTTPException(502, f"Figma 浏览器通道失败: {e}")
 
 
@@ -430,8 +445,19 @@ async def _execute_task(body: Dict, on_delta=None, on_event=None, disconnected=N
                 ctx["figma_source"] = str(data.get("source") or "")
             except FigmaError as e:
                 ctx["figma_error"] = str(e)
+                event_log.log_event(
+                    "warn", "figma", "FIGMA_FETCH_FAILED",
+                    f"需求开发自动拉稿失败：{e}",
+                    module="req", ctx={"链接": figma_url[:120]},
+                    hint="拉稿失败不阻断本次运行；会在自检的「需要确认」里标出。",
+                )
             except Exception as e:
                 ctx["figma_error"] = f"浏览器通道失败: {e}"
+                event_log.log_event(
+                    "warn", "figma", "FIGMA_BROWSER_FAILED",
+                    f"需求开发自动拉稿失败（浏览器通道）：{e}",
+                    module="req", ctx={"链接": figma_url[:120]},
+                )
 
     # 代码测试：从仓库读目标文件内容
     if kind == "codetest":
@@ -527,8 +553,26 @@ async def _execute_task(body: Dict, on_delta=None, on_event=None, disconnected=N
             title = {k: (payload.get("summary") or "")[:60] for k in (kind,)}.get(kind) \
                     or TASK_LABELS.get(kind, kind)
     except (TaskError, FigmaError) as e:
+        stopped = "已停止" in str(e)
+        event_log.log_event(
+            "info" if stopped else "error", "task", "TASK_FAILED",
+            f"{TASK_LABELS.get(kind, kind)}未完成：{e}",
+            module=kind if kind in event_log.MODULE_LABELS else "",
+            ctx={"任务": kind, "标题": (title or "")[:60],
+                 "停止": "是" if stopped else "否"},
+            hint="" if stopped else "按标题里的原因补齐输入后重试；模型调用失败可看同链路的大模型事件。",
+        )
         raise HTTPException(400, str(e))
     except Exception as e:
+        import traceback as _tb
+        event_log.log_event(
+            "error", "task", "TASK_CRASH",
+            f"{TASK_LABELS.get(kind, kind)}异常中断：{type(e).__name__}: {e}",
+            module=kind if kind in event_log.MODULE_LABELS else "",
+            ctx={"任务": kind, "标题": (title or "")[:60]},
+            hint="查看原始详情里的堆栈；本次任务未写入任何文件。",
+            detail=_tb.format_exc(),
+        )
         return JSONResponse({"error": f"任务执行失败: {e}"}, status_code=500)
     finally:
         _release_run(cancel)
@@ -537,6 +581,17 @@ async def _execute_task(body: Dict, on_delta=None, on_event=None, disconnected=N
     # 文档」。放在 create 之前赋值，mock 与真实链路都覆盖到。
     payload["attachments"] = ctx.get("attachments") or []
     artifact = _astore().create(kind, title, payload, ctx)
+    files = payload.get("files") or []
+    event_log.log_event(
+        "warn" if payload.get("error") else "info", "task", "TASK_DONE",
+        f"{TASK_LABELS.get(kind, kind)}完成：产出 {len(files)} 个文件"
+        + (f"（{artifact.get('id')}）" if artifact.get('id') else ""),
+        module=kind if kind in event_log.MODULE_LABELS else "",
+        trace=str(artifact.get("id") or ""),
+        ctx={"产物": artifact.get("id", "-"), "文件数": len(files),
+             "AI 模式": payload.get("ai_mode") or ai.mode,
+             "标题": (title or "")[:60]},
+    )
     return {"ok": not payload.get("error"), "artifact": ArtifactStore.summary(artifact),
             "ai_mode": payload.get("ai_mode", ""),
             # 分诊结论 + 流水线结果直接回给前端：界面的「变更类型 / 是否需要设计稿 /

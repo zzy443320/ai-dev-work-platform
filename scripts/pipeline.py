@@ -8,9 +8,11 @@ repository. Writing happens only through `approve()`, which is what the Web UI's
 """
 import json
 import threading
+import traceback
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
+from . import event_log
 from . import usage
 from .ai_model import AIModel
 from .analyzer import DefectAnalyzer
@@ -243,6 +245,14 @@ class AIDefectFixerPipeline:
                                           should_cancel=should_cancel)
                 except Exception as e:
                     print(f"  [error] {d.get('id')} 处理失败: {e}")
+                    event_log.log_event(
+                        "error", "task", "DEFECT_CRASH",
+                        f"工单 {did} 处理失败：{type(e).__name__}: {e}",
+                        module="defect", trace=did,
+                        ctx={"工单": did, "标题": str(d.get("title", ""))[:60]},
+                        hint="查看原始详情里的堆栈；单条工单失败不影响其余工单继续。",
+                        detail=traceback.format_exc(),
+                    )
                     _emit(emit, {"type": "stage", "stage": "proposal", "status": "fail",
                                  "defect": did, "detail": f"处理失败: {e}"})
                     r = self._failure_result(d, str(e))
@@ -337,6 +347,13 @@ class AIDefectFixerPipeline:
                 notes.append("ONES 接口调用成功，但按当前条件没有匹配到任何工单")
 
         if fetch_error:
+            event_log.log_event(
+                "error", "ones", "ONES_FETCH_FAILED",
+                f"ONES 拉取失败：{fetch_error}",
+                module="defect",
+                ctx={"工单": defect_id or "-", "条数上限": limit},
+                hint="公司网络/VPN 未通时常见；核对 配置 → ONES 的地址与令牌后重试。",
+            )
             _emit(emit, {"type": "stage", "stage": "fetch", "status": "fail",
                          "detail": f"ONES 拉取失败：{fetch_error[:160]}"})
         else:
@@ -417,6 +434,12 @@ class AIDefectFixerPipeline:
                                            mine_only=mine_only), "ones"
         except Exception as e:
             print(f"[ONES] !! fetch failed: {e} — 不回退到示例数据，本次返回 0 条。")
+            event_log.log_event(
+                "error", "ones", "ONES_FETCH_FAILED",
+                f"ONES 拉取失败：{type(e).__name__}: {e}",
+                module="defect", ctx={"工单": defect_id or "-", "条数上限": limit},
+                hint="公司网络/VPN 未通时常见；核对 配置 → ONES 的地址与令牌后重试。",
+            )
             return [], "error"
 
     def _enrich_ones_defect(self, defect: Dict) -> Dict:

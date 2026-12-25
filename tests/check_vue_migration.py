@@ -35,8 +35,9 @@ def check(name, cond, detail=""):
 # 2026-10-19：需求开发与 Figma 转代码拆开，req 插在 reqdev 之前（reqdev 只是改名）
 # 2026-10-19：资源汇总（resources）插在工具箱组里，codetest 之后、extensions 之前
 # 2026-10-21：自测（selftest）插在 codetest 之后（代码测试产出测试文件，自测产出判定表）
+# 2026-12-25：日志（logs）加在末尾（配置之后，属「系统」组）
 EXPECTED_TABS = ['stats', 'chat', 'defect', 'team', 'req', 'reqdev', 'apidebug',
-                 'codetest', 'selftest', 'resources', 'extensions', 'config']
+                 'codetest', 'selftest', 'resources', 'extensions', 'config', 'logs']
 
 
 def main() -> int:
@@ -71,7 +72,8 @@ def main() -> int:
     print("\n[2] 后端路由")
     for k, sub in [("ATTACH_DIR", "attachments"), ("CHAT_DIR", "chat"), ("PROPOSAL_DIR", "proposals"),
                    ("ARTIFACT_DIR", "artifacts"), ("TEAM_DIR", "team"), ("KB_DIR", "kb"),
-                   ("USAGE_DIR", "usage"), ("SCREENSHOT_DIR", "shots")]:
+                   ("USAGE_DIR", "usage"), ("SCREENSHOT_DIR", "shots"),
+                   ("LOG_DIR", "logs")]:
         os.environ[k] = str(tmp / sub)
     os.environ["SETTINGS_FILE"] = str(tmp / "ui_settings.json")
     # 资源汇总板：不指走就会读写到你真实的那份 resources.json

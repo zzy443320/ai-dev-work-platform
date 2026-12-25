@@ -583,7 +583,7 @@ def t_config_roundtrip():
         # 否则会读到（甚至写坏）开发者本机的真实 ui_settings.json。
         os.environ["SETTINGS_FILE"] = str(srv.settings_file)
         for var in ("KB_DIR", "PROPOSAL_DIR", "ARTIFACT_DIR", "TEAM_DIR",
-                    "CHAT_DIR", "SCREENSHOT_DIR", "USAGE_DIR"):
+                    "CHAT_DIR", "SCREENSHOT_DIR", "USAGE_DIR", "LOG_DIR"):
             os.environ.setdefault(var, str(srv.root / var.lower()))
         from scripts.sandbox import resolve_sandbox_cfg
         from web.state import _load_settings, _pipeline_config

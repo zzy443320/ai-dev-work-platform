@@ -22,9 +22,11 @@ from __future__ import annotations
 import fnmatch
 import re
 import subprocess
+import traceback
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
+from . import event_log
 from . import usage
 from .ai_model import AIModel
 from .artifact import ArtifactStore, safe_rel_path
@@ -359,6 +361,24 @@ class TeamOrchestrator:
             self.store.finish(self.rid, status, **finish_extra)
             self.record.update(finish_extra)
             self.record["status"] = status
+            if status == "done":
+                event_log.log_event(
+                    "info", "team", "TEAM_DONE",
+                    f"长任务作业完成：交付 {len(self.files)} 个文件（{artifact.get('id') or '-'}）",
+                    module="team", trace=self.rid,
+                    ctx={"作业": self.rid,
+                         "产出物": (artifact or {}).get("id") or "-",
+                         "文件数": len(self.files),
+                         "复核结论": (review or {}).get("verdict") or "-"},
+                )
+            elif status == "failed":
+                event_log.log_event(
+                    "warn", "team", "TEAM_NO_OUTPUT",
+                    "长任务作业结束但没有产出任何文件，未生成产出物",
+                    module="team", trace=self.rid,
+                    ctx={"作业": self.rid, "工作项": len(plan.get("items") or [])},
+                    hint="看作业里的子 Agent 备注：多为模型未返回可落盘文件；可补充上下文后重跑。",
+                )
             self._ev({"type": "run_finish", "status": status,
                       "summary": summary, "verdict": (review or {}).get("verdict", ""),
                       "artifact": (artifact or {}).get("id", "")})
@@ -379,6 +399,11 @@ class TeamOrchestrator:
             self.store.finish(self.rid, "failed", error=str(e))
             self.record["status"] = "failed"
             self.record["error"] = str(e)
+            event_log.log_event(
+                "error", "team", "TEAM_FAILED", f"长任务作业失败：{e}",
+                module="team", trace=self.rid, ctx={"作业": self.rid},
+                hint="看作业里的计划与子 Agent 备注，补充或改写任务描述后可重新发起。",
+            )
             self._ev({"type": "fatal", "error": str(e)})
             return {"ok": False, "run": self.record, "error": str(e)}
         except Exception as e:  # 兜底：任何异常都要在界面上有交代
@@ -387,6 +412,12 @@ class TeamOrchestrator:
             self.store.finish(self.rid, "failed", error=msg)
             self.record["status"] = "failed"
             self.record["error"] = msg
+            event_log.log_event(
+                "error", "team", "TEAM_CRASH", f"长任务作业异常中断：{msg}",
+                module="team", trace=self.rid, ctx={"作业": self.rid},
+                hint="查看原始详情里的堆栈；本次运行已落盘，可在作业列表回看。",
+                detail=traceback.format_exc(),
+            )
             self._ev({"type": "fatal", "error": msg})
             return {"ok": False, "run": self.record, "error": msg}
 

@@ -30,6 +30,9 @@ export const TABS = [
   // 配置：2026-09-30 从右栏侧栏（#settings-panel）独立成模块 —— 侧栏只留
   // 「重要配置只读摘要 + 入口按钮」，全部编辑控件搬到这里。
   { name: 'config', label: '配置', icon: 'settings' },
+  // 日志（2026-12-25）：错误与关键动作的事件追踪 —— 报错优先、每条事件可顺藤
+  // 摸到它的链路。放在「系统」组末尾（配置之后），不属于交付流程。
+  { name: 'logs', label: '日志', icon: 'logs' },
 ]
 
 export const DEFAULT_TAB = 'stats'
@@ -88,4 +91,6 @@ export const ICON_PATHS = {
   link: '<path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/>',
   grid: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M17.5 14v7M14 17.5h7"/>',
   settings: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/>',
+  // 日志：几条错落的文本行 —— 读起来就是「一行一条的事件流」，不是书签/文档
+  logs: '<path d="M4 6h16M4 11h11M4 16h14M4 21h7"/>',
 }

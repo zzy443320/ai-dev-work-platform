@@ -9,6 +9,7 @@ MODULES = {
     'stats': '统计', 'chat': '问答', 'defect': '缺陷修复', 'team': '长任务作业',
     'req': '需求开发', 'reqdev': 'Figma 转代码', 'apidebug': '接口联调', 'codetest': '代码测试',
     'selftest': '自测', 'resources': '资源汇总', 'extensions': '扩展能力', 'config': '配置',
+    'logs': '日志',
 }
 
 
@@ -129,6 +130,10 @@ def run(page, base):
     expect(pane.locator('#cfg-gate-commands')).to_be_visible()
     press(pane, '代码仓库')
     expect(pane.locator('#cfg-repo-branch')).to_have_value('approval-test')
+
+    pane = module('logs')
+    expect(pane.locator('#logs-pane')).to_be_visible()
+    expect(pane.locator('#lg-stream')).to_be_visible()
 
     page.set_viewport_size({'width': 390, 'height': 850})
     for key in MODULES:

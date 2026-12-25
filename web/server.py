@@ -31,7 +31,7 @@ and run flags live in `web/state.py`.
 from fastapi import FastAPI
 
 from web import urls
-from web.routers import (chat, config, live, observe, params, pipeline, resources,
+from web.routers import (chat, config, live, logs, observe, params, pipeline, resources,
                          review, selftest, tasks, team)
 
 app = FastAPI(title="ONES 前端研发助手 UI (Frontend Dev Copilot)")
@@ -55,6 +55,8 @@ app.include_router(params.router)
 app.include_router(resources.router)
 # 自测（用例 / 需求文档 / Figma 三条链路）：只读采证 + 逐条判定，不写目标仓库
 app.include_router(selftest.router)
+# 日志（错误与关键动作的事件流）：只读一份本机 JSONL + 前端报错上报 + 清空/导出
+app.include_router(logs.router)
 
 
 if __name__ == "__main__":

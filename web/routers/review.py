@@ -4,7 +4,7 @@
 共享状态与配置一律从 web.state 取，端点的路径/入参/返回结构与切分前一致。
 """
 
-from typing import Optional
+from typing import Dict, Optional
 import threading
 
 from fastapi import APIRouter, HTTPException, Request
@@ -13,8 +13,37 @@ from starlette.concurrency import run_in_threadpool
 
 from web.state import _applier, _astore, _body_json, _busy_gate, _fresh_pipeline, _load_settings, _store, _pipeline_preflight
 from scripts.artifact import diff_against_repo  # noqa: E402
+from scripts import event_log  # noqa: E402
 
 router = APIRouter()
+
+
+def _log_apply(kind: str, item_id: str, title: str, result: Dict) -> None:
+    """采纳 / 撤销的成败进事件日志（失败带原因，成功带写入文件数）。"""
+    try:
+        if result.get("ok"):
+            files = result.get("files") or (result.get("result") or {}).get("files") or []
+            event_log.log_event(
+                "info", "apply", "APPLY_OK",
+                f"{kind} {item_id} 已写入 {len(files)} 个文件（已备份，可撤销）"
+                + (f" · {title[:40]}" if title else ""),
+                module="defect" if kind.startswith("提案") else "",
+                trace=item_id,
+                ctx={"对象": item_id, **(({"文件数": len(files)}) if files else {})},
+            )
+        else:
+            err = str(result.get("error") or result.get("status") or "未知原因")
+            event_log.log_event(
+                "error", "apply", "APPLY_FAILED",
+                f"{kind} {item_id} 未写入：{err[:200]}",
+                module="defect" if kind.startswith("提案") else "",
+                trace=item_id,
+                ctx={"对象": item_id, **({"可重试": "是"} if result.get("retryable") else {})},
+                hint="先看标题原因（分支/脏工作区/闸门未过）；修正后重试。“强制采纳”需勾选已知悉风险。",
+                detail=str(result.get("detail") or "")[:4000],
+            )
+    except Exception:
+        pass
 
 # 产出物采纳防并发：与 pipeline.approve 的 in-flight 防护同一动机——
 # 闸门复检耗时 100 秒级，第二次点击会在"文件已被第一笔写入"的现场报假漂移。
@@ -101,6 +130,7 @@ async def approve_artifact(aid: str, req: Request):
     elif status == "apply_failed":
         store.set_status(aid, "apply_failed", apply={"gate": result.get("gate", {})})
     result["artifact_id"] = aid
+    _log_apply("产出物", aid, artifact.get("title", ""), result)
     code = 200 if result.get("ok") else 409
     return JSONResponse(result, status_code=code)
 
@@ -128,6 +158,7 @@ async def undo_artifact(aid: str):
     if not artifact:
         raise HTTPException(404, f"产出物不存在: {aid}")
     result = await run_in_threadpool(_applier().undo, artifact)
+    _log_apply("产出物撤销", aid, artifact.get("title", ""), result)
     if result.get("ok"):
         store.set_status(aid, "pending", apply={})
     return JSONResponse(result, status_code=200 if result.get("ok") else 409)
@@ -171,6 +202,7 @@ async def approve_proposal(pid: str, req: Request):
     # approve 会拍「采纳后」截图（sync_playwright），必须跑在工作线程里
     pipeline = _fresh_pipeline()
     result = await run_in_threadpool(pipeline.approve, pid, force_gate=force, note=note)
+    _log_apply("提案", pid, "", result)
     code = 200 if result.get("ok") else 409
     return JSONResponse(result, status_code=code)
 
@@ -229,4 +261,5 @@ async def undo_proposal(pid: str):
         return r
     pipeline = _fresh_pipeline()
     result = await run_in_threadpool(pipeline.undo, pid)
+    _log_apply("提案撤销", pid, "", result)
     return JSONResponse(result, status_code=200 if result.get("ok") else 409)

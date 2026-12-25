@@ -20,6 +20,7 @@ from scripts import usage  # noqa: E402
 from scripts.ai_model import AIModel  # noqa: E402
 from scripts.artifact import ArtifactStore  # noqa: E402
 from scripts.chat import RepoReader, mock_chat_reply, run_chat  # noqa: E402
+from scripts import event_log  # noqa: E402
 
 router = APIRouter()
 
@@ -202,8 +203,31 @@ async def chat_stream(req: Request):
                                "在「产出物」里 review 后采纳"})
             except Exception as e:
                 emit({"type": "stage", "stage": f"产出物创建失败: {e}"})
+                event_log.log_event(
+                    "warn", "chat", "CHAT_ARTIFACT_FAILED",
+                    f"问答改动提案落盘失败：{type(e).__name__}: {e}",
+                    module="chat", trace=sid, ctx={"会话": sid},
+                )
         if result.get("error"):
             emit({"type": "stage", "stage": str(result["error"])})
+            event_log.log_event(
+                "error", "chat", "CHAT_FAILED",
+                f"问答失败：{str(result.get('error'))[:200]}",
+                module="chat", trace=sid,
+                ctx={"会话": sid, "模型": ai.model,
+                     "轮次": result.get("rounds") or 0},
+                hint="看同链路的大模型事件（AI_*）定位根因；可换模型或调高 max_tokens 后重试。",
+            )
+        else:
+            event_log.log_event(
+                "info", "chat", "CHAT_DONE",
+                f"问答完成：{result.get('rounds') or 1} 轮 · {len(reply)} 字",
+                module="chat", trace=sid,
+                ctx={"会话": sid, "模型": ai.model,
+                     "轮次": result.get("rounds") or 1,
+                     "回答字数": len(reply),
+                     "工具调用": len(result.get("tools") or [])},
+            )
 
         meta = {"tools": result.get("tools") or [],
                 "artifact": (artifact_summary or {}).get("id", ""),

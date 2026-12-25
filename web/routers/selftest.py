@@ -19,6 +19,7 @@ from web.state import (_acquire_run, _astore, _astore_att, _body_json,
                        _busy_detail, _load_settings, _pipeline_config,
                        _release_run, _run_progress, _run_snapshot, _skills_text)
 from scripts import usage                                        # noqa: E402
+from scripts import event_log                                    # noqa: E402
 from scripts.ai_model import AIModel                             # noqa: E402
 from scripts.artifact import ArtifactStore                       # noqa: E402
 from scripts.chat_attachments import (AttachmentError, classify,  # noqa: E402
@@ -169,8 +170,22 @@ async def selftest_run(req: Request):
 
         payload = await run_in_threadpool(_job)
     except SelfTestError as e:
+        event_log.log_event(
+            "error", "task", "SELFTEST_FAILED", f"自测未完成：{e}",
+            module="selftest", ctx={"检查项": "/".join(lanes), "工单": ctx["issue"] or "-"},
+            hint="按标题原因补齐环境地址 / 输入后重试。",
+        )
         raise HTTPException(400, str(e))
     except Exception as e:                                       # noqa: BLE001
+        import traceback as _tb
+        event_log.log_event(
+            "error", "task", "SELFTEST_CRASH",
+            f"自测执行失败：{type(e).__name__}: {e}",
+            module="selftest",
+            ctx={"检查项": "/".join(lanes), "工单": ctx["issue"] or "-"},
+            hint="查看原始详情里的堆栈；本次自测未写入任何文件。",
+            detail=_tb.format_exc(),
+        )
         raise HTTPException(500, f"自测执行失败: {e}")
     finally:
         _release_run(cancel)
@@ -179,6 +194,26 @@ async def selftest_run(req: Request):
         or (f"自测 {ctx['issue']}" if ctx["issue"] else
             f"自测 {'/'.join(r for r in ctx['routes'].split(',') if r.strip())[:60]}".strip())
     artifact = _astore().create("selftest", title or "自测", payload, ctx)
+    counts = payload.get("counts") or {}
+    if payload.get("error"):
+        event_log.log_event(
+            "error", "task", "SELFTEST_FAILED",
+            f"自测未完成：{str(payload.get('error'))[:200]}",
+            module="selftest", trace=str(artifact.get("id") or ""),
+            ctx={"检查项": "/".join(lanes), "工单": ctx["issue"] or "-",
+                 "产物": artifact.get("id", "-")},
+        )
+    else:
+        event_log.log_event(
+            "info", "task", "SELFTEST_DONE",
+            f"自测完成：通过 {counts.get('pass', 0)} · 不通过 {counts.get('fail', 0)} · "
+            f"无法判断 {counts.get('unknown', 0)}",
+            module="selftest", trace=str(artifact.get("id") or ""),
+            ctx={"检查项": "/".join(lanes), "工单": ctx["issue"] or "-",
+                 "通过": counts.get("pass", 0), "不通过": counts.get("fail", 0),
+                 "无法判断": counts.get("unknown", 0),
+                 "产物": artifact.get("id", "-")},
+        )
     return {
         "ok": not payload.get("error"),
         "artifact": ArtifactStore.summary(artifact),

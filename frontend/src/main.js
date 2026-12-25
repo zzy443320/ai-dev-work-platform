@@ -26,13 +26,18 @@ import './styles/resources.css'
 // 自测（2026-10-21 新增模块）：逐条判定表 + 三态徽标 + 环境摘要。
 // 与 resources.css 同一位置：皮肤层之前，只走颜色令牌。
 import './styles/selftest.css'
+// 日志（2026-12-25 新增模块）：事件追踪（报错优先）—— 版式按原型 ui-v16。
+import './styles/logs.css'
 import './styles/pulse.css'
 import './styles/workspaces.css'
 import './styles/chat.css'
 
 import { loadParamSchema } from './composables/useParamSchema.js'
+import { installClientErrorCapture } from './utils/clientErrors.js'
 
 const app = createApp(App)
+// 前端运行时错误上报（→ 日志模块）：必须在挂载之前装好，挂载期的报错也要能记上
+installClientErrorCapture(app)
 
 // ---------------------------------------------------------------------------
 // 参数 schema 必须**在挂载之前**到位。

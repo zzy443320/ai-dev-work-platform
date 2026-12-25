@@ -49,6 +49,7 @@ os.environ.update({
     "SCREENSHOT_DIR": str(_ROOT / "screenshots"),
     "ATTACH_DIR": str(_ROOT / "attachments"),
     "USAGE_DIR": str(_ROOT / "usage"),
+    "LOG_DIR": str(_ROOT / "logs"),
     "REPO_PATH": str(_ROOT / "repo"),
 })
 

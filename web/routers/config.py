@@ -15,6 +15,7 @@ from web.state import (_as_bool, _as_num, _body_json, _clean_mcp, _clean_skill,
                        _extensions, _load_settings, _merge_ai, _save_settings,
                        _settings_public)
 from scripts import mcp_client  # noqa: E402
+from scripts import event_log  # noqa: E402
 from scripts.ai_model import AIModel  # noqa: E402
 from scripts.ai_providers import AIError  # noqa: E402
 
@@ -150,6 +151,15 @@ async def update_settings(req: Request):
                                     if ln.strip() and not ln.strip().startswith("#")]
 
     _save_settings(s)
+    # 只记「改了哪几段」，不记任何值（里面有密钥）：只靠键名就足以回答「刚才是不是
+    # 我改过配置之后才开始报错」。
+    touched = [k for k in ("repo", "ai", "ones", "figma", "pagelogin", "extensions",
+                           "gate", "agent", "playwright") if k in body]
+    event_log.log_event(
+        "info", "config", "CONFIG_SAVED",
+        "配置已保存" + (f"：{', '.join(touched)}" if touched else ""),
+        module="config", ctx={"改动": ", ".join(touched) or "-"},
+    )
     return _settings_public(s)
 
 

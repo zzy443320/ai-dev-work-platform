@@ -11,6 +11,7 @@ import re
 import time
 from typing import Dict, List, Optional, Tuple
 
+from . import event_log
 from . import usage
 from .ai_providers import AIConfig, AIError, complete as _http_complete, describe, list_models
 from .ai_providers import complete_stream as _http_complete_stream
@@ -24,6 +25,63 @@ _TRUNCATION_MARKERS = ("max_tokens 全部用在了推理上", "推理耗尽了 m
 def _is_reasoning_truncation(error: str) -> bool:
     """判断失败是否是「推理模型烧光配额」——这是唯一值得自动加重试的失败。"""
     return any(m in (error or "") for m in _TRUNCATION_MARKERS)
+
+
+_AI_KIND_HINTS = {
+    "timeout": "网关在超时时间内没回。可在「配置 → 大模型」换更快/更稳的模型重试，或把单次超时调高。",
+    "http": "网关回了非 2xx：核对接口地址、模型名与密钥，查看原始详情里的响应体。",
+    "parse": "网关有响应但拿不到目标字段：多为推理模型烧光了 max_tokens，已在配置里调高 max_tokens 后重试。",
+    "config": "AI 配置不完整：到「配置 → 大模型」补齐地址/密钥/模型后再试。",
+    "request": "网络层失败：检查本机到网关的连通性 / 代理设置。",
+}
+
+
+def ai_error_code(err: AIError) -> str:
+    """AIError → 稳定的事件码（同码可聚合，标题才给人读）。"""
+    kind = getattr(err, "kind", "") or ""
+    status = int(getattr(err, "status", 0) or 0)
+    if kind == "timeout":
+        return "AI_TIMEOUT"
+    if kind == "http":
+        return f"AI_HTTP_{status}" if status else "AI_HTTP_ERROR"
+    if kind == "config":
+        return "AI_CONFIG"
+    if kind == "request":
+        return "AI_REQUEST_FAILED"
+    if kind == "parse":
+        return "AI_EMPTY_RESPONSE" if "为空" in (err.message or "") else "AI_PARSE_ERROR"
+    return "AI_ERROR"
+
+
+def _log_ai_failure(model, err: AIError, *, step: str = "", attempt: int = 1) -> None:
+    """把一次 AI 调用失败写进事件日志（失败不影响主流程）。"""
+    try:
+        cur = usage.current() or {}
+        kind = str(cur.get("kind") or "")
+        module = kind if kind in ("chat", "defect", "team", "req", "reqdev",
+                                  "apidebug", "codetest", "selftest") else ""
+        ctx = {
+            "模型": getattr(model, "model", "") or "-",
+            "协议": getattr(model, "provider", "") or "-",
+            "步骤": step or str(cur.get("step") or kind or "-"),
+        }
+        if attempt and attempt > 1:
+            ctx["尝试"] = f"第 {attempt} 次"
+        if getattr(err, "seconds", 0):
+            ctx["耗时"] = f"{err.seconds} s"
+        if getattr(err, "status", 0):
+            ctx["HTTP"] = err.status
+        if cur.get("title"):
+            ctx["任务"] = str(cur.get("title"))[:60]
+        event_log.log_event(
+            "error", "ai", ai_error_code(err), str(err.message or "AI 调用失败"),
+            module=module, trace=str(cur.get("run_id") or ""),
+            ctx=ctx,
+            hint=_AI_KIND_HINTS.get(getattr(err, "kind", "") or "", ""),
+            detail=json.dumps(err.to_dict(), ensure_ascii=False, indent=2),
+        )
+    except Exception:
+        pass
 
 
 class AIModel:
@@ -149,6 +207,7 @@ class AIModel:
             self._last_error_detail = e.to_dict()
             self._record(prompt, system, "", time.time() - t0, False, e.message,
                          step=step, attempt=attempt)
+            _log_ai_failure(self, e, step=step, attempt=attempt)
             return "", (f"{e.message}（{e.kind}"
                         + (f" HTTP {e.status}" if e.status else "")
                         + (f"，{e.seconds}s" if e.seconds else "") + "）")
@@ -198,6 +257,7 @@ class AIModel:
                 text = _http_complete(self.cfg, prompt, system)
             except AIError as e:
                 self._record(prompt, system, "", time.time() - t0, False, e.message)
+                _log_ai_failure(self, e, step="probe")
                 out = e.to_dict()
                 out.update({"ok": False, "request": self.describe_request(),
                             "errors": [e.message]})

@@ -114,6 +114,8 @@ def start_server(tmp: Path):
         "ATTACH_DIR": str(dirs["attachments"]),
         "SCREENSHOT_DIR": str(dirs["screenshots"]),
         "USAGE_DIR": str(dirs["usage"]),
+        # 事件日志也指到临时目录（否则测试事件会写进真实 logs/events.jsonl）
+        "LOG_DIR": str(tmp / "logs"),
         "REPO_PATH": str(dirs["repo"]),
         "PYTHONIOENCODING": "utf-8",
     })

@@ -15,6 +15,7 @@ import SelfTestPane from './views/SelfTestPane.vue'
 import ResourcesPane from './views/ResourcesPane.vue'
 import ExtensionsPane from './views/ExtensionsPane.vue'
 import ConfigPane from './views/ConfigPane.vue'
+import LogsPane from './views/LogsPane.vue'
 import SettingsPanel from './views/SettingsPanel.vue'
 import ArtifactsPanel from './components/ArtifactsPanel.vue'
 import ArtifactModal from './components/ArtifactModal.vue'
@@ -41,13 +42,14 @@ import { useRunModal } from './composables/useRunModal.js'
 import { useChangelog } from './composables/useChangelog.js'
 import { usePalette } from './composables/usePalette.js'
 import { useHotkeys } from './composables/useHotkeys.js'
+import { useLogs } from './composables/useLogs.js'
 
 const tabsByName = Object.fromEntries(TABS.map((tab) => [tab.name, tab]))
 const navGroups = [
   { label: '总览', tabs: ['stats', 'chat'] },
   { label: '交付', tabs: ['defect', 'req', 'team'] },
   { label: '工具箱', tabs: ['reqdev', 'apidebug', 'codetest', 'selftest', 'resources'] },
-  { label: '系统', tabs: ['extensions', 'config'] },
+  { label: '系统', tabs: ['extensions', 'config', 'logs'] },
 ]
 
 function readPage() {
@@ -76,6 +78,8 @@ const { openRunModal } = useRunModal()
 const { hasUnread, init: initChangelog, open: openChangelog } = useChangelog()
 const { open: paletteOpen, hide: hidePalette, show: showPalette } = usePalette()
 const { attach: attachHotkeys, detach: detachHotkeys } = useHotkeys({ activeTab: page })
+// 顶栏日志角标：近 24 小时未忽略的错误数（和日志页共享同一份概览，15s 轻量轮询）
+const { openErrors: logOpenErrors, startBadgePolling, stopBadgePolling } = useLogs()
 
 const aiModalVisible = ref(false)
 const artifactLabel = computed(() => ARTIFACT_TAB_LABEL[activeTab.value] || '')
@@ -92,6 +96,7 @@ const statusText = computed(() => {
   if (teamRunning.value) return '长任务作业运行中'
   return runStatusText.value || '就绪'
 })
+const logBadge = computed(() => (logOpenErrors.value > 99 ? '99+' : String(logOpenErrors.value)))
 const healthText = computed(() => {
   if (healthError.value) return healthError.value
   if (!health.value) return '正在连接'
@@ -144,6 +149,7 @@ onMounted(() => {
   loadSettings()
   initChangelog()
   startLeasePoll()
+  startBadgePolling()
   window.addEventListener('keydown', onEscape)
   window.addEventListener('popstate', onPopState)
   attachHotkeys()
@@ -153,6 +159,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('popstate', onPopState)
   detachHotkeys()
   stopLeasePoll()
+  stopBadgePolling()
 })
 </script>
 
@@ -174,6 +181,13 @@ onBeforeUnmount(() => {
           </button>
           <el-tag id="status" class="status-tag" :type="statusClass === 'error' ? 'danger' : statusClass === 'running' ? 'warning' : 'info'"
                   effect="plain" :class="{ 'is-pulsing': statusClass === 'running' }">{{ statusText }}</el-tag>
+          <el-button id="logs-btn" class="icon-btn" text circle
+                     :aria-label="logOpenErrors ? `日志：${logOpenErrors} 条近 24 小时错误` : '日志'"
+                     :title="logOpenErrors ? `日志：${logOpenErrors} 条近 24 小时错误` : '日志：事件追踪'"
+                     @click="selectPage('logs')">
+            <el-icon class="log-ico"><svg viewBox="0 0 24 24" aria-hidden="true" v-html="ICON_PATHS.logs" /></el-icon>
+            <span class="log-dot" id="logs-dot" aria-hidden="true" :class="{ hidden: !logOpenErrors }">{{ logBadge }}</span>
+          </el-button>
           <el-button id="sidebar-toggle" class="icon-btn" text circle
                      :aria-label="configOpen ? '关闭配置抽屉' : '打开配置抽屉'"
                      :aria-expanded="configOpen" @click="toggleConfigDrawer"><el-icon><Setting /></el-icon></el-button>
@@ -206,6 +220,8 @@ onBeforeUnmount(() => {
                     :aria-current="page === name ? 'page' : undefined" @click="selectPage(name)">
               <svg viewBox="0 0 24 24" aria-hidden="true" v-html="ICON_PATHS[tabsByName[name].icon]" />
               {{ tabsByName[name].label }}
+              <span v-if="name === 'logs' && logOpenErrors" class="lg-nav-badge"
+                    :title="`近 24 小时 ${logOpenErrors} 条错误`">{{ logBadge }}</span>
             </button>
           </div>
         </nav>
@@ -231,6 +247,7 @@ onBeforeUnmount(() => {
                   <ResourcesPane v-else-if="tab.name === 'resources'" />
                   <ExtensionsPane v-else-if="tab.name === 'extensions'" />
                   <ConfigPane v-else-if="tab.name === 'config'" />
+                  <LogsPane v-else-if="tab.name === 'logs'" />
                 </el-tab-pane>
               </el-tabs>
               <ArtifactsPanel :label="artifactLabel" :kind="activeTab" :visible="!!artifactLabel && activeTab !== 'chat'" @open="openArtifact" />
