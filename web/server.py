@@ -32,7 +32,7 @@ from fastapi import FastAPI
 
 from web import urls
 from web.routers import (chat, config, live, logs, observe, params, pipeline, resources,
-                         review, selftest, tasks, team)
+                         review, selftest, tasks, team, uiwalk)
 
 app = FastAPI(title="ONES 前端研发助手 UI (Frontend Dev Copilot)")
 
@@ -57,6 +57,8 @@ app.include_router(resources.router)
 app.include_router(selftest.router)
 # 日志（错误与关键动作的事件流）：只读一份本机 JSONL + 前端报错上报 + 清空/导出
 app.include_router(logs.router)
+# UI 走查（线上页面 vs Figma）：只读采证 + 样式数字比对 + hover 交互核验
+app.include_router(uiwalk.router)
 
 
 if __name__ == "__main__":

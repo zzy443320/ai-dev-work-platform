@@ -28,6 +28,8 @@ import './styles/resources.css'
 import './styles/selftest.css'
 // 日志（2026-12-25 新增模块）：事件追踪（报错优先）—— 版式按原型 ui-v16。
 import './styles/logs.css'
+// UI 走查（2026-12-25 新增模块）：双生对位（左设计稿 / 右线上截图 + 偏差钉）—— 版式按原型 ui-v20 方案 A。
+import './styles/uiwalk.css'
 import './styles/pulse.css'
 import './styles/workspaces.css'
 // 缺陷修复（2026-12-25 方案 A 落地）：指挥中枢版式 —— 任务带 + 三栏 + 通栏知识库 +

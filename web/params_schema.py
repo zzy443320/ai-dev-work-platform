@@ -287,6 +287,36 @@ MODULES: dict[str, dict] = {
                placeholder="目录规范、必须复用的工具函数、禁止引入的依赖等"),
         ],
     },
+    # UI 走查（2026-12-25）：在线上环境对着 Figma 核对页面 / 模块的样式与交互。
+    # 参数不是常驻条/轨，而是收进任务带的「参数」抽屉（版式来自原型 ui-v20 方案 A），
+    # 但元数据仍住在这里：标签、默认值、范围只有一份，抽屉里的 ParamField 照它渲染。
+    "uiwalk": {
+        "title": "走查参数",
+        "action": "参数",
+        "hint": "填线上页面地址 + Figma 设计稿链接就能走查；视口决定线上截图的宽高。",
+        "fields": [
+            _f("uwUrl", "uw-url", "线上页面地址", "text", required=True, default="",
+               placeholder="https://pivotflow.cloudpivot.cn:1443/task/list",
+               hint="线上环境该页面的完整地址；也可填路由，会拼在配置里的页面地址之后"),
+            _f("uwFigma", "uw-figma", "Figma 设计稿链接", "text", required=True, default="",
+               placeholder="https://www.figma.com/design/xxxx/文件名?node-id=12-34",
+               hint="用 Figma Token 取稿（配置页 → Figma）；链接带 node-id 时左栏能渲染设计稿图"),
+            _f("uwScope", "uw-scope", "页面 / 模块名", "text", group=COMMON, default="",
+               optional=True, placeholder="例如：任务列表页 · 列表区",
+               hint="只用于标题与清单里的位置名；留空用页面标题"),
+            _f("uwViewport", "uw-viewport", "视口", "select", group=COMMON,
+               default="1440x900",
+               options=["1440x900", "1280x800", "1920x1080", "390x844"],
+               hint="线上截图的宽高；偏差坐标按它换算到截图上"),
+            _f("uwChecks", "uw-checks", "走查项", "switch-group", group=COMMON,
+               default={"style": True, "interaction": True},
+               options=[{"key": "style", "id": "uw-check-style", "label": "样式"},
+                        {"key": "interaction", "id": "uw-check-interaction", "label": "交互"}]),
+            _f("uwLimit", "uw-limit", "最多走查项", "number", group=ADVANCED,
+               default=12, min=1, max=24, step=1, unit="项",
+               hint="样式比对最多取几个 Figma 文本锚点；越多越慢"),
+        ],
+    },
 }
 
 # ------------------------------------------------------------------ 分档规则

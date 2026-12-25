@@ -8,8 +8,8 @@ from temp_server import launch_chromium, serve
 MODULES = {
     'stats': '统计', 'chat': '问答', 'defect': '缺陷修复', 'team': '长任务作业',
     'req': '需求开发', 'reqdev': 'Figma 转代码', 'apidebug': '接口联调', 'codetest': '代码测试',
-    'selftest': '自测', 'resources': '资源汇总', 'extensions': '扩展能力', 'config': '配置',
-    'logs': '日志',
+    'selftest': '自测', 'uiwalk': 'UI 走查', 'resources': '资源汇总',
+    'extensions': '扩展能力', 'config': '配置', 'logs': '日志',
 }
 
 
@@ -62,6 +62,9 @@ def run(page, base):
 
     pane = module('chat')
     pane.get_by_text('会话线索测试', exact=True).click()
+    # 「线索与产出物」面板默认收起（useChatRails.artOpen 默认 false，存 localStorage）；
+    # 要点右上角的开关才会显示里面的引用与提案按钮。
+    pane.locator('#btn-chat-artifacts').click()
     expect(pane.get_by_role('button', name='审批规则')).to_be_visible()
     expect(pane.get_by_role('button', name='本会话提案')).to_be_visible()
 
@@ -89,7 +92,9 @@ def run(page, base):
     expect(pane.get_by_text('100 × 32')).to_be_visible()
     press(pane, '运行日志')
     expect(pane.get_by_text('已读取 2 个节点', exact=False)).to_be_visible()
-    press(pane, '生成代码')
+    # 填了 Figma 链接后主按钮是「自动取稿并生成」（要先连上内嵌看稿会话，这里没有），
+    # 用旁边的「仅生成代码」：直接拿已拉到的设计稿结构去做代码生成。
+    press(pane, '仅生成代码')
     expect(pane.get_by_role('button', name='审阅产出物')).to_be_visible()
 
     pane = module('apidebug')
@@ -131,6 +136,10 @@ def run(page, base):
     press(pane, '代码仓库')
     expect(pane.locator('#cfg-repo-branch')).to_have_value('approval-test')
 
+    pane = module('uiwalk')
+    expect(pane.locator('#uiwalk-band')).to_be_visible()
+    expect(pane.locator('#uiwalk-empty')).to_be_visible()
+
     pane = module('logs')
     expect(pane.locator('#logs-pane')).to_be_visible()
     expect(pane.locator('#lg-stream')).to_be_visible()
@@ -155,4 +164,4 @@ if __name__ == '__main__':
             run(page, server.base)
         finally:
             browser.close()
-    print('12 module workspaces passed desktop and narrow-screen smoke checks')
+    print('14 module workspaces passed desktop and narrow-screen smoke checks')

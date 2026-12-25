@@ -20,7 +20,7 @@ export const LOG_MODULE_LABELS = {
   reqdev: 'Figma 转代码', chat: '问答', defect: '缺陷修复', team: '长任务作业',
   req: '需求开发', stats: '统计', config: '配置', selftest: '自测',
   apidebug: '接口联调', codetest: '代码测试', resources: '资源汇总',
-  extensions: '扩展能力', logs: '日志',
+  extensions: '扩展能力', logs: '日志', uiwalk: 'UI 走查',
 }
 
 export const LOG_LEVELS = {

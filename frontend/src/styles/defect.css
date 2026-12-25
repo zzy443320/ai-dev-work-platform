@@ -435,6 +435,15 @@
 }
 .df-dr-done:hover { filter: brightness(1.06); }
 
+/* 窄屏（手机 / 很窄的窗口）：任务带里的操作按钮组 flex:none 会把整行撑出屏外
+   （390 宽时 scrollWidth 487 > 390）——让它换到第二行，不挤标题。 */
+@container main (max-width: 700px) {
+  .dh-mission { flex-wrap: wrap; }
+  .dh-title-wrap { flex: 1 1 160px; }
+  .dh-ops { flex: 1 1 100%; justify-content: flex-start; }
+  .dh-timer { margin-left: auto; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .df-drawer, .df-dr-mask { transition: none; }
   #stage-flow li.active::before, .defect-hero .dh-state.is-run .dh-dot { animation: none; }

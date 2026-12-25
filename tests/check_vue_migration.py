@@ -36,8 +36,9 @@ def check(name, cond, detail=""):
 # 2026-10-19：资源汇总（resources）插在工具箱组里，codetest 之后、extensions 之前
 # 2026-10-21：自测（selftest）插在 codetest 之后（代码测试产出测试文件，自测产出判定表）
 # 2026-12-25：日志（logs）加在末尾（配置之后，属「系统」组）
+# 2026-12-25：UI 走查（uiwalk）插在自测之后（工具箱组：线上页面 vs Figma 的走查表）
 EXPECTED_TABS = ['stats', 'chat', 'defect', 'team', 'req', 'reqdev', 'apidebug',
-                 'codetest', 'selftest', 'resources', 'extensions', 'config', 'logs']
+                 'codetest', 'selftest', 'uiwalk', 'resources', 'extensions', 'config', 'logs']
 
 
 def main() -> int:

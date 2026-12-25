@@ -52,6 +52,8 @@ PIPELINE = [
     "check_usage.py",
     # 自测模块的判定口径：三态聚合 / 用例与路由清洗 / Figma 数字比对 / 产出物落盘
     "check_selftest.py",
+    # UI 走查的判定口径：文本锚定三态 / hover 核验 / 编号计数 / 落盘忽略导出
+    "check_uiwalk.py",
 ]
 
 # 失败收敛层：把「线上撞见过的每一类失败」钉成可重复跑的用例。

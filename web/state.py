@@ -588,6 +588,7 @@ RUN_KIND_LABELS = {
     "tasks": "任务（需求开发 / Figma 转代码 / 联调 / 测试）",
     "team": "长任务作业",
     "chat": "问答",
+    "uiwalk": "UI 走查",
 }
 
 _RUN_LOCK = threading.RLock()

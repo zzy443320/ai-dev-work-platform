@@ -37,8 +37,9 @@ def check(name, cond, extra=""):
 problems = ps.validate()
 check("schema.validate() 无问题", not problems, "; ".join(problems[:4]))
 
-MODULE_NAMES = ("req", "defect", "codetest", "selftest", "apidebug", "reqdev", "team")
-check("七个任务模块齐", all(m in ps.MODULES for m in MODULE_NAMES), str(list(ps.MODULES)))
+MODULE_NAMES = ("req", "defect", "codetest", "selftest", "apidebug", "reqdev", "team",
+               "uiwalk")
+check("八个任务模块齐", all(m in ps.MODULES for m in MODULE_NAMES), str(list(ps.MODULES)))
 
 all_ids, missing_default = [], []
 for m in MODULE_NAMES:
@@ -57,7 +58,8 @@ check("id 沿用改版前契约", {"opt-limit", "team-title", "req-figma-mode",
 
 # ---------------------------------------------------------------- 2. 分档规则
 expect = {"defect": "strip", "codetest": "strip", "selftest": "rail",
-          "apidebug": "rail", "req": "rail", "reqdev": "rail", "team": "rail"}
+          "apidebug": "rail", "req": "rail", "reqdev": "rail", "team": "rail",
+          "uiwalk": "strip"}
 got = {m: ps.layout_of(m) for m in MODULE_NAMES}
 check("分档结果符合预期", got == expect, str(got))
 

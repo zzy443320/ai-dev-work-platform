@@ -159,7 +159,15 @@ export const api = {
   // 资源汇总板（需求文档链接 / 各环境地址）：整板读写，见 web/routers/resources.py
   resources: () => http.get('/api/resources'),
   saveResources: (payload) => http.post('/api/resources', payload),
+
+  // UI 走查：线上页面 vs Figma 设计稿（最近一份报告 / 跑一次 / 忽略某条）
+  uiwalkLatest: () => http.get('/api/uiwalk/latest'),
+  uiwalkRun: (payload) => http.post('/api/uiwalk/run', payload),
+  uiwalkIgnore: (itemId, ignored) => http.post('/api/uiwalk/ignore', { item_id: itemId, ignored }),
 }
+
+/** UI 走查报告导出（Markdown 附件）：给 <a download> / 新页签用，不是 JSON 客户端。 */
+export const UIWALK_EXPORT_URL = '/api/uiwalk/export'
 
 // ------------------------------------------------------------------ 流式接口
 // 这五条都走 SSE（见 composables/useSse.js 的 sseConsume），不能套用上面的

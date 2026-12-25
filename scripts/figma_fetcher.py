@@ -79,6 +79,21 @@ class FigmaClient:
             raise FigmaError("Figma 返回的不是 JSON")
 
     # ------------------------------------------------------------------ api
+    def render_image(self, file_key: str, node_ids: List[str], fmt: str = "png",
+                     scale: float = 1) -> Dict[str, str]:
+        """节点的渲染图 URL（Figma 官方渲染接口，不是文件本体）。
+
+        ``GET /v1/images/{key}?ids=...&format=png`` 返回 ``{images: {nodeId: url}}``；
+        图在 S3 上、过期时间很短 —— 调用方应立刻下载落盘，不要把 URL 存起来。
+        """
+        ids = ",".join(str(i) for i in (node_ids or []) if str(i).strip())
+        if not ids:
+            return {}
+        data = self._get(f"/images/{file_key}",
+                         {"ids": ids, "format": fmt, "scale": str(scale)})
+        urls = data.get("images") or {}
+        return {str(k): str(v) for k, v in urls.items() if v}
+
     def fetch(self, url_or_key: str, node_id: str = "") -> Dict:
         """Return {file_key, file_name, node_id, node_name, tree (compact text),
         node_count, last_modified}."""
@@ -156,6 +171,11 @@ def _flatten(node: Dict, lines: List[str], depth: int, nodes: Optional[List[Dict
             nodes.append({
                 "id": node.get("id") or str(len(nodes)), "type": ntype, "name": name or ntype,
                 "depth": depth, "label": label, "bounds": box, "attributes": attributes,
+                # UI 走查（2026-12-25）：文本节点的原文与交互触发类型 —— 样式按文本锚定
+                # 页面元素，交互拿「设计稿到底声明了什么触发」做判据。两者原本只在
+                # label 文本里，拿回去还要再解析一遍，不如直接带出来（附加字段，旧调用不受影响）。
+                "text": (chars.replace("\n", " ")[:80] if ntype == "TEXT" else ""),
+                "interaction_triggers": _interaction_triggers(node),
             })
     count = 1
     if depth >= 10:
@@ -163,6 +183,26 @@ def _flatten(node: Dict, lines: List[str], depth: int, nodes: Optional[List[Dict
     for child in node.get("children") or []:
         count += _flatten(child, lines, depth + 1, nodes)
     return count
+
+
+def _interaction_triggers(node: Dict) -> List[str]:
+    """Figma 原型交互的触发类型（ON_HOVER / ON_CLICK …）。没有原型连线时为空列表。
+
+    Figma REST 里这个字段叫 ``interactions``（旧版叫 reactions），结构随版本略有差异：
+    只取 ``trigger.type``，取不到就当没有 —— 走查拿它判断「设计稿有没有声明交互规格」。
+    """
+    out: List[str] = []
+    raw = node.get("interactions") or node.get("reactions") or []
+    if not isinstance(raw, list):
+        return out
+    for it in raw[:8]:
+        if not isinstance(it, dict):
+            continue
+        tr = it.get("trigger") or {}
+        trig = tr.get("type") if isinstance(tr, dict) else ""
+        if trig:
+            out.append(str(trig)[:40])
+    return out
 
 
 def _fmt_paint(paint: Dict) -> str:

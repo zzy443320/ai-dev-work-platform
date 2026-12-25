@@ -12,6 +12,7 @@ import ReqdevPane from './views/ReqdevPane.vue'
 import ApiDebugPane from './views/ApiDebugPane.vue'
 import CodeTestPane from './views/CodeTestPane.vue'
 import SelfTestPane from './views/SelfTestPane.vue'
+import UiwalkPane from './views/UiwalkPane.vue'
 import ResourcesPane from './views/ResourcesPane.vue'
 import ExtensionsPane from './views/ExtensionsPane.vue'
 import ConfigPane from './views/ConfigPane.vue'
@@ -48,7 +49,7 @@ const tabsByName = Object.fromEntries(TABS.map((tab) => [tab.name, tab]))
 const navGroups = [
   { label: '总览', tabs: ['stats', 'chat'] },
   { label: '交付', tabs: ['defect', 'req', 'team'] },
-  { label: '工具箱', tabs: ['reqdev', 'apidebug', 'codetest', 'selftest', 'resources'] },
+  { label: '工具箱', tabs: ['reqdev', 'apidebug', 'codetest', 'selftest', 'uiwalk', 'resources'] },
   { label: '系统', tabs: ['extensions', 'config', 'logs'] },
 ]
 
@@ -244,6 +245,7 @@ onBeforeUnmount(() => {
                   <ApiDebugPane v-else-if="tab.name === 'apidebug'" />
                   <CodeTestPane v-else-if="tab.name === 'codetest'" />
                   <SelfTestPane v-else-if="tab.name === 'selftest'" />
+                  <UiwalkPane v-else-if="tab.name === 'uiwalk'" />
                   <ResourcesPane v-else-if="tab.name === 'resources'" />
                   <ExtensionsPane v-else-if="tab.name === 'extensions'" />
                   <ConfigPane v-else-if="tab.name === 'config'" />

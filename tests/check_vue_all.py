@@ -80,6 +80,9 @@ SELF_CONTAINED = [
     # 日志（事件追踪）：概览 / 筛选 / 链路 / 实时轮询 / 前端报错上报 / 清空轮转
     "check_vue_logs_ui.py",
     "check_event_log.py",
+    # UI 走查（线上页面 vs Figma）：判定口径（纯逻辑）+ 页签界面断言
+    "check_uiwalk.py",
+    "check_vue_uiwalk_ui.py",
     "check_vue_settings_ui.py",
     "check_chat.py",
     "check_usage.py",
