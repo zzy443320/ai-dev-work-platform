@@ -185,10 +185,12 @@ def run(base: str, dirs, *, errors: list) -> None:
         }""")
 
         # ── 页签存在且能切过去 ──
-        pane = page.query_selector("#pane-defect")
-        check("#pane-defect 存在", pane is not None)
+        # el-tab-pane 是按需渲染的：先切到 defect 再查 #pane-defect 存在（旧写法先查再切，
+        # 默认落在别的页签时 pane 还没挂出来，必然误报「不存在」）。
         page.evaluate("() => switchTab('defect')")
         page.wait_for_timeout(400)
+        pane = page.query_selector("#pane-defect")
+        check("#pane-defect 存在", pane is not None)
         check("切到缺陷修复页后 .active",
               page.eval_on_selector("#pane-defect", "el => el.classList.contains('active')"))
 
@@ -223,13 +225,21 @@ def run(base: str, dirs, *, errors: list) -> None:
         }""")
         check("面板行/列间距 >= 12px（grid gap）",
               gaps["rowGap"] >= 12 and gaps["colGap"] >= 12, str(gaps))
+        # 2026-12-25 方案 A（指挥中枢）：任务带横在最上，下面三栏 —— 队列在左、
+        # 「实况」列（提案详情 + AGENT 直播 + 复现用例）在右，同行并排。
         side = page.evaluate("""() => {
-          const a = document.querySelector('#proposal-panel').getBoundingClientRect();
-          const b = document.querySelector('#defect-hero').getBoundingClientRect();
-          return { gap: Math.round(b.left - a.right), sameRow: Math.abs(a.top - b.top) <= 4 };
+          const r = id => { const e = document.querySelector(id); return e ? e.getBoundingClientRect() : null; };
+          const hero = r('#defect-hero'), q = r('#proposal-panel'), col = r('.dfx-center');
+          if (!hero || !q || !col) return null;
+          return {
+            heroAbove: Math.round(q.top - hero.bottom),
+            gap: Math.round(col.left - q.right),
+            sameRow: Math.abs(col.top - q.top) <= 4,
+          };
         }""")
-        check("队列与驾驶舱同行并排、中间留正间隙",
-              side["sameRow"] and side["gap"] >= 12, str(side))
+        check("任务带横在最上、队列与实况列同行并排且留正间隙",
+              bool(side) and side["heroAbove"] >= 6 and side["sameRow"] and side["gap"] >= 12,
+              str(side))
         check("#pane-defect 是 grid 布局",
               page.eval_on_selector("#pane-defect", "el => getComputedStyle(el).display") == "grid")
 
@@ -324,14 +334,14 @@ def run(base: str, dirs, *, errors: list) -> None:
         page.evaluate("() => switchTab('defect')")
         page.wait_for_timeout(200)
         stage_classes = page.eval_on_selector_all(
-            "#stage-flow .stage", "els => els.map(e => e.className)")
+            "#stage-flow li", "els => els.map(e => e.className)")
         check("步骤条确实由 stageStates 驱动（跑完一轮后不再全是 idle）",
               any("done" in c or "warn" in c or "fail" in c for c in stage_classes),
               str(stage_classes))
         check("步骤条第 1 步「拉取」为 done（工单确实拉到了）",
               "done" in (stage_classes[0] if stage_classes else ""),
               str(stage_classes[:1]))
-        # 5 个 .stage 都在且只有 5 个（防止绑定写歪成多渲染/少渲染）
+        # 5 个步骤都在且只有 5 个（防止绑定写歪成多渲染/少渲染）
         check("步骤条恰好 5 步", len(stage_classes) == 5, str(len(stage_classes)))
 
         # 放大弹窗：真实结果点开后正文有内容

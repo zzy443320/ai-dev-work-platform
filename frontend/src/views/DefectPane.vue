@@ -11,8 +11,10 @@ import { useSettings } from '../composables/useSettings.js'
 import { useParamModel } from '../composables/useParamModel.js'
 import { api } from '../api/client.js'
 import { STAGES } from '../components/tabs.js'
-import ParamStrip from '../components/ParamStrip.vue'
+import ParamField from '../components/ParamField.vue'
 import ParamLocked from '../components/ParamLocked.vue'
+import { paramModule, isDefaultValue } from '../composables/useParamSchema.js'
+import { useModuleParams } from '../composables/useModuleParams.js'
 import RunLog from '../components/RunLog.vue'
 import RunLeaseBar from '../components/RunLeaseBar.vue'
 import ArtifactsPanel from '../components/ArtifactsPanel.vue'
@@ -20,6 +22,7 @@ import ProposalCard from '../components/ProposalCard.vue'
 import ProposalPager from '../components/ProposalPager.vue'
 import ProposalInspector from '../components/ProposalInspector.vue'
 import KbCard from '../components/KbCard.vue'
+import { isOpenStatus } from '../utils/labels.js'
 
 const {
   // 表单
@@ -67,6 +70,23 @@ const { openArtifact, loadArtifacts } = useArtifacts()
  * #opt-limit / #opt-defect，读写都落回 useDefect 的那四个 ref。
  */
 const params = useParamModel({ mineOnly, skipVerify, limit, defectId })
+
+/** 运行参数抽屉（ui-v19 方案 A）：点任务带「运行参数」滑出，Esc / 遮罩 / 完成收起。
+ *  开合状态走项目的 useModuleParams 单例 —— Esc 由 App.vue 外壳统一关。
+ *  只改展示位置：读写仍落回上面那四个 ref，参数定义仍来自 /api/params/schema。 */
+const {
+  register: registerParamsDrawer, isOpen: isParamsDrawerOpen,
+  toggle: toggleParamsDrawer, close: closeParamsDrawer,
+} = useModuleParams()
+registerParamsDrawer('defect', false)
+const paramsOpen = computed(() => isParamsDrawerOpen('defect'))
+function toggleParams() { toggleParamsDrawer('defect') }
+function closeParams() { closeParamsDrawer('defect') }
+
+/** 抽屉里的字段列表与「已改 N」计数（与 ParamStrip / ParamRail 同口径，只读 schema 元数据） */
+const defectFields = computed(() => (paramModule('defect') || { fields: [] }).fields)
+const paramsChanged = computed(() => defectFields.value.filter(
+  (f) => !isDefaultValue(params.get(f.key), f.default)).length)
 
 const batch = ref([])
 function snapshotBatch() {
@@ -161,10 +181,14 @@ watch(running, (on) => {
 onBeforeUnmount(stopTick)
 
 const verdict = computed(() => {
-  const v = { applied: 0, rejected: 0 }
+  // 待审口径与提案角标（useDefect.openCount）一致：未决状态 + 采纳失败待处理。
+  // 旧版只累加了 applied / rejected，模板里的 verdict.pending 恒为 undefined，
+  // 「今日裁决 · N 份已处理」就一直显示 NaN（纯展示 bug，不是不改逻辑的范围）。
+  const v = { applied: 0, rejected: 0, pending: 0 }
   for (const p of proposals.value) {
     if (p.status === 'applied') v.applied++
     else if (p.status === 'rejected') v.rejected++
+    else if (isOpenStatus(p.status) || p.status === 'apply_failed') v.pending++
   }
   return v
 })
@@ -173,6 +197,12 @@ function toggleProposals() {
   if (!isCollapsed('proposal-panel')) unpin()
   toggleFold('proposal-panel')
 }
+
+/** 点队列行 → 检视器就地展开（状态在 useProposalModal.selectInline 里，与弹窗共用一份）。
+ *  2026-10-15 删右侧检视器时这个 handler 被一并删掉了，模板却还挂着 @open="onPickRow"，
+ *  于是点卡片没任何反应（vue 警告 _ctx.onPickRow is not a function）。方案 A 落地时
+ *  把它接回原位：详情现在展开在中列顶上。 */
+function onPickRow(id) { selectInline(id) }
 
 onMounted(async () => {
   // 占用先读一次：进页面就该立刻知道「有人在跑」，不等 3 秒轮询的下一拍
@@ -186,11 +216,11 @@ onMounted(async () => {
 </script>
 
 <template>
-  <!-- 驾驶舱主舞台 v2：名牌行（含运行动作）+ 数字列|环形盘|竖排阶段列表 + 护盾 chips。
-       顶部横细轨取消 —— 阶段信息只说一遍，#stage-flow 的 DOM 与状态类原样搬进
-       竖排列表（契约靠 desk.css 重排保住）。每个数字都挂真实信号：
-       currentTarget 来自 defect 事件，计时来自 startedAt，环来自 stageStates；
-       取不到数的卡位（判读图/先例/返工/预算）宁缺毋滥，不放。 -->
+  <!-- 缺陷修复 · 指挥中枢（ui-v19 方案 A 落地）：只改版式，逻辑 / 动作 / 契约
+       （id、事件、折叠记忆、分页、参数模型、点队列行就地展开的检视器）一律原样。
+       结构：任务带（当前工单 + 五阶段轨 + 参数 / 刷新 / 运行 / 试运行 + 护盾 chips）
+             → 三栏（待审批提案队列 | 实况：提案详情 + AGENT 直播 + 复现用例 | 今日裁决 + 分类统计）
+             → 通栏知识库；运行参数收进右侧抽屉（默认收起，Esc / 遮罩 / 完成关闭）。 -->
   <section class="defect-hero" id="defect-hero">
     <div class="dh-mission">
       <div class="dh-badge" aria-hidden="true">
@@ -209,74 +239,37 @@ onMounted(async () => {
         <div class="lab">{{ running ? '本轮耗时' : '上轮耗时' }}</div>
       </div>
       <div class="dh-ops">
-        <!-- 运行 / 试运行已下移到参数块底部（填完参数视线下移就是按钮），
-             名牌行只留不依赖参数的刷新。 -->
+        <button type="button" class="dh-pbtn" id="btn-defect-params" aria-haspopup="dialog"
+                :aria-expanded="paramsOpen" title="只看我负责的、最多处理、跳过页面截图、工单 UUID"
+                @click="toggleParams">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16" /><circle cx="9" cy="7" r="2" fill="var(--panel-solid)" /><circle cx="15" cy="12" r="2" fill="var(--panel-solid)" /><circle cx="8" cy="17" r="2" fill="var(--panel-solid)" /></svg>
+          运行参数
+          <i class="pbadge" :class="{ z: !paramsChanged }">{{ paramsChanged ? `已改 ${paramsChanged}` : `${defectFields.length} 项` }}</i>
+        </button>
         <el-button id="btn-defect-refresh" @click="refreshAll()"
                    title="重新拉取提案 / 统计 / 知识库列表">
           <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.6-6.3" /><polyline points="21 3 21 9 15 9" /></svg>
           刷新
         </el-button>
+        <el-button type="primary" id="btn-run" :disabled="!canStart" @click="onStart('run')"
+                   :title="canStart ? '' : '槽位被占用，见左列运行塔台（可点「停止」）'">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 3 20 12 6 21 6 3" /></svg>
+          运行
+        </el-button>
+        <el-button id="btn-probe" :disabled="!canStart" @click="onStart('probe')"
+                :title="canStart ? '只拉取 ONES 工单并 AI 定位问题，不生成提案、不进审批、不写任何文件' : '槽位被占用，见左列运行塔台（可点「停止」）'">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8" /><line x1="21" y1="21" x2="16.65" y2="16.65" /></svg>
+          试运行
+        </el-button>
       </div>
     </div>
 
-    <!-- 驾驶舱主区：左 = 阶段环 / 阶段列表（过程），右 = 启动参数 + 运行按钮（输入）。
-         参数与「运行」必须同处一块 —— 之前参数在下方折叠面板里、按钮在页面最顶上，
-         填完参数要往上找按钮；控制台也没跟操作在一张卡里，点完运行得往下滚。 -->
-    <div class="dh-body">
-      <div class="workspace-stage">
-        <ol id="stage-flow" class="workspace-stages" aria-label="缺陷修复阶段">
-          <li v-for="(stage, index) in STAGES" :key="stage.label" :class="stageStates[index]">{{ stage.label }}</li>
-        </ol>
-        <span class="muted mono">{{ doneCount }}/{{ STAGES.length }} 阶段完成 · {{ openCount }} 份待审</span>
-      </div>
-
-      <div class="dh-params">
-        <!-- 参数形态（2026-10-13）：四条参数走**就地控件条**（定义在 /api/params/schema），
-             控件 id #opt-mine / #opt-skip-verify / #opt-limit / #opt-defect 一律不动。
-             跑动中定格成只读（ParamLocked），值改了对这一批无效，说清楚而不是禁用。 -->
-        <ParamLocked v-if="running" class="plock-wide" title="运行参数" :items="batch"
-                     note="流水线按启动时的参数推进，跑动中改这些值对这一批无效；本轮结束后表单恢复可编辑。" />
-        <ParamStrip v-else name="defect" :model="params" />
-        <div class="dh-runops">
-          <el-button type="primary" id="btn-run" :disabled="!canStart" @click="onStart('run')"
-                     :title="canStart ? '' : '槽位被占用，见左列运行塔台（可点「停止」）'">
-            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 3 20 12 6 21 6 3" /></svg>
-            运行
-          </el-button>
-          <el-button id="btn-probe" :disabled="!canStart" @click="onStart('probe')"
-                  :title="canStart ? '只拉取 ONES 工单并 AI 定位问题，不生成提案、不进审批、不写任何文件' : '槽位被占用，见左列运行塔台（可点「停止」）'">
-            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8" /><line x1="21" y1="21" x2="16.65" y2="16.65" /></svg>
-            试运行
-          </el-button>
-        </div>
-        <div class="info-note dh-note" id="dry-warn">「试运行」只拉取 ONES 工单并 AI 定位问题（不生成提案、不进审批、不写文件），用来独立验证连通性和定位效果。<br>「运行」走完整流水线产出提案（补丁 + diff + 闸门结果 + 截图），同样不改动目标仓库，人工采纳才写工作区（不 commit、不 push）。<br>运行过程中可实时看到每个阶段的进展，以及大模型的思考与输出。</div>
-      </div>
-    </div>
-
-    <!-- 控制台并入驾驶舱：点完运行，日志就在同一张卡里滚（IDE 底部面板那个形态）。
-         #run-log 的 420px 限高与空态占位由 style.css 锁着；折叠只收内容不删 DOM，
-         所以 :empty::before 那套占位逻辑不受影响。 -->
-    <div class="console dh-console" :class="{ 'console-collapsed': isCollapsed('run-console') }">
-      <div class="console-bar">
-        <button type="button" class="cb-toggle" id="btn-console-toggle"
-                :title="isCollapsed('run-console') ? '展开运行日志' : '收起运行日志'"
-                @click="toggleFold('run-console')">
-          <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor"
-               stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"
-               :style="{ transform: isCollapsed('run-console') ? 'rotate(-90deg)' : 'none' }">
-            <polyline points="6 9 12 15 18 9" />
-          </svg>
-          <span>AGENT 直播 · 运行日志</span>
-        </button>
-        <span class="cb-hint muted">{{ isCollapsed('run-console') ? '已收起 · 流水线仍在推进 · ⌃` 开合' : '实时阶段进展与大模型输出 · ⌃` 收起' }}</span>
-      </div>
-      <RunLog
-        :lines="lines" :live="live" :has-live="hasLive" :replay="replay"
-        :result-html="resultHtml" :running="running" :title="logTitle"
-        :on-open="openRunModal"
-        @open-proposal="(id) => emit('open-proposal', id)"
-        @expand="(p) => emit('expand-log', p)"
-      />
+    <!-- 五阶段轨：id / 状态类原样（用例数 5 个、第 1 步 done），CSS 压成横排编号轨 -->
+    <div class="workspace-stage dh-band-stage">
+      <ol id="stage-flow" class="workspace-stages" aria-label="缺陷修复阶段">
+        <li v-for="(stage, index) in STAGES" :key="stage.label" :class="stageStates[index]">{{ stage.label }}</li>
+      </ol>
+      <span class="band-sum mono">{{ doneCount }}/{{ STAGES.length }} 阶段完成 · {{ openCount }} 份待审</span>
     </div>
 
     <!-- 护盾 chip 读真实闸门配置：降级态一眼可见，不用点进配置页确认。
@@ -289,100 +282,130 @@ onMounted(async () => {
     </div>
   </section>
 
-  <ProposalInspector :proposal="selectedProposal" @expand="(id) => emit('open-proposal', id)" />
+  <div class="dfx-grid">
+    <!-- ── 左：待审批提案队列 ── -->
+    <section class="panel collapsible" id="proposal-panel"
+             :class="{ collapsed: isCollapsed('proposal-panel') }">
+      <div class="panel-head">
+        <h2>
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4" /><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" /></svg>
+          待审批提案
+          <span class="count-badge" :class="{ alert: badgeAlert, hidden: !proposals.length }"
+                id="proposal-count">{{ proposalBadge }}</span>
+        </h2>
+        <button class="fold-btn" title="折叠 / 展开" @click="toggleFold('proposal-panel')">
+          <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9" /></svg>
+        </button>
+        <label class="filter-wrap">
+          <span class="muted">筛选</span>
+          <el-select id="proposal-filter" :model-value="propFilter"
+                     @update:model-value="setPropFilter" placeholder="全部">
+            <el-option value="" label="全部" data-value="" />
+            <el-option value="pending" label="待审批" data-value="pending" />
+            <el-option value="applied" label="已采纳" data-value="applied" />
+            <el-option value="rejected" label="已拒绝" data-value="rejected" />
+            <el-option value="invalid" label="无法生成补丁" data-value="invalid" />
+          </el-select>
+        </label>
+      </div>
+      <!-- 占用条常驻：槽位空闲也留一张「槽位空闲 · 可接单」卡，塔台顶部不再忽有忽无。 -->
+      <RunLeaseBar always />
+      <div class="block-banner" :class="{ hidden: !repoBanner }" id="repo-banner"
+           v-html="repoBanner" />
+      <!-- 队列（master）：卡片排成一列密行而不是一屏三张的网格 ——
+           审提案的动作是「逐份过」，网格逼着人来回找下一张。
+           ⚠️ 卡片必须留在 #proposals 里（用例数 #proposals .pcard 的条数与 .pcard-id 顺序）。 -->
+      <div id="proposals" class="prop-queue">
+        <div v-if="proposalsError" class="empty">提案加载失败: {{ proposalsError }}</div>
+        <div v-else-if="!proposals.length" class="empty">还没有提案。运行流水线后会在这里等你审阅采纳。</div>
+        <div v-else-if="!pageItems.length" class="empty">当前筛选下没有提案。</div>
+        <template v-else>
+          <ProposalCard v-for="p in pageSlice" :key="p.id" :p="p"
+                        :active="pinnedId === p.id"
+                        @open="onPickRow" />
+          <ProposalPager :info="pagerInfo" :nums="pagerNums" :current="curPage"
+                         :total-pages="totalPages" :page-size="PROP_PAGE_SIZE"
+                         @goto="gotoPropPage" />
+        </template>
+      </div>
+      <p class="panel-note">运行流水线不会写目标仓库，只产出提案；在这里点「采纳」只会把改动写入工作区（不 commit、不 push），由你确认后自行提交。</p>
+    </section>
 
-  <section class="panel collapsible" id="proposal-panel"
-           :class="{ collapsed: isCollapsed('proposal-panel') }">
-    <div class="panel-head">
-      <h2>
-        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4" /><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" /></svg>
-        待审批提案
-        <span class="count-badge" :class="{ alert: badgeAlert, hidden: !proposals.length }"
-              id="proposal-count">{{ proposalBadge }}</span>
-      </h2>
-      <button class="fold-btn" title="折叠 / 展开" @click="toggleFold('proposal-panel')">
-        <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9" /></svg>
-      </button>
-      <label class="filter-wrap">
-        <span class="muted">筛选</span>
-        <el-select id="proposal-filter" :model-value="propFilter"
-                   @update:model-value="setPropFilter" placeholder="全部">
-          <el-option value="" label="全部" data-value="" />
-          <el-option value="pending" label="待审批" data-value="pending" />
-          <el-option value="applied" label="已采纳" data-value="applied" />
-          <el-option value="rejected" label="已拒绝" data-value="rejected" />
-          <el-option value="invalid" label="无法生成补丁" data-value="invalid" />
-        </el-select>
-      </label>
-    </div>
-    <!-- 占用条（v2 移到塔台顶部，常驻模式）：槽位被别的来源（外部脚本 / 另一个
-         标签页）占着时这里是「是谁、到哪了、能不能停」；空闲时显示待命卡，
-         塔台顶部不再忽有忽无。 -->
-    <RunLeaseBar always />
-    <div class="block-banner" :class="{ hidden: !repoBanner }" id="repo-banner"
-         v-html="repoBanner" />
-    <!-- 队列（master）：卡片排成一列密行而不是一屏三张的网格 ——
-         审提案的动作是「逐份过」，网格逼着人来回找下一张。
-         ⚠️ 卡片必须留在 #proposals 里（用例数 #proposals .pcard 的条数与 .pcard-id 顺序）。 -->
-    <div id="proposals" class="prop-queue">
-      <div v-if="proposalsError" class="empty">提案加载失败: {{ proposalsError }}</div>
-      <div v-else-if="!proposals.length" class="empty">还没有提案。运行流水线后会在这里等你审阅采纳。</div>
-      <div v-else-if="!pageItems.length" class="empty">当前筛选下没有提案。</div>
-      <template v-else>
-        <ProposalCard v-for="p in pageSlice" :key="p.id" :p="p"
-                      :active="pinnedId === p.id"
-                      @open="onPickRow" />
-        <ProposalPager :info="pagerInfo" :nums="pagerNums" :current="curPage"
-                       :total-pages="totalPages" :page-size="PROP_PAGE_SIZE"
-                       @goto="gotoPropPage" />
-      </template>
-    </div>
-    <p class="panel-note">运行流水线不会写目标仓库，只产出提案；在这里点「采纳」只会把改动写入工作区（不 commit、不 push），由你确认后自行提交。</p>
-  </section>
+    <!-- ── 中：实况 —— 提案详情（点队列行就地展开）+ AGENT 直播日志 + 复现用例 ── -->
+    <div class="dfx-center">
+      <ProposalInspector :proposal="selectedProposal" @expand="(id) => emit('open-proposal', id)" />
 
-  <!-- 今日裁决常驻摘要：没有待审时审判台也不空（数字来自 proposals 全量聚合）。 -->
-  <div class="verdict" id="today-verdict">
-    <div class="vt">今日裁决 · {{ verdict.applied + verdict.rejected + verdict.pending }} 份已处理</div>
-    <div class="vrow">
-      <span class="g"><b class="mono">{{ verdict.applied }}</b>采纳</span>
-      <span class="r"><b class="mono">{{ verdict.rejected }}</b>拒绝</span>
-      <span class="w"><b class="mono">{{ verdict.pending }}</b>待审</span>
+      <!-- 控制台：点完运行，日志就在右邻这一列滚。折叠只收内容不删 DOM，
+           所以 #run-log 的空态 :empty::before 占位逻辑不受影响。 -->
+      <div class="console dh-console" :class="{ 'console-collapsed': isCollapsed('run-console') }">
+        <div class="console-bar">
+          <button type="button" class="cb-toggle" id="btn-console-toggle"
+                  :title="isCollapsed('run-console') ? '展开运行日志' : '收起运行日志'"
+                  @click="toggleFold('run-console')">
+            <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor"
+                 stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"
+                 :style="{ transform: isCollapsed('run-console') ? 'rotate(-90deg)' : 'none' }">
+              <polyline points="6 9 12 15 18 9" />
+            </svg>
+            <span>AGENT 直播 · 运行日志</span>
+          </button>
+          <span class="cb-hint muted">{{ isCollapsed('run-console') ? '已收起 · 流水线仍在推进 · ⌃` 开合' : '实时阶段进展与大模型输出 · ⌃` 收起' }}</span>
+        </div>
+        <RunLog
+          :lines="lines" :live="live" :has-live="hasLive" :replay="replay"
+          :result-html="resultHtml" :running="running" :title="logTitle"
+          :on-open="openRunModal"
+          @open-proposal="(id) => emit('open-proposal', id)"
+          @expand="(p) => emit('expand-log', p)"
+        />
+      </div>
+
+      <!-- 复现用例（type=repro 产出物）：面板自己就是 <section class="panel">，不要再套一层 -->
+      <ArtifactsPanel label="复现用例" kind="repro" :visible="true" id-suffix="repro"
+                      empty-hint="还没有复现用例。运行流水线后，模型若写出了能先把缺陷跑红的用例，会挂在这里等你采纳。"
+                      @open="openArtifact" />
     </div>
-    <p class="vlast">「采纳」只写入工作区（不 commit、不 push），由你确认后自行提交。</p>
+
+    <!-- ── 右：今日裁决 + 分类统计 ── -->
+    <div class="dfx-side">
+      <!-- 今日裁决常驻摘要：没有待审时审判台也不空（数字来自 proposals 全量聚合）。 -->
+      <div class="verdict" id="today-verdict">
+        <div class="vt">今日裁决 · {{ verdict.applied + verdict.rejected + verdict.pending }} 份已处理</div>
+        <div class="vrow">
+          <span class="g"><b class="mono">{{ verdict.applied }}</b>采纳</span>
+          <span class="r"><b class="mono">{{ verdict.rejected }}</b>拒绝</span>
+          <span class="w"><b class="mono">{{ verdict.pending }}</b>待审</span>
+        </div>
+        <p class="vlast">「采纳」只写入工作区（不 commit、不 push），由你确认后自行提交。</p>
+      </div>
+
+      <section class="panel collapsible" id="stats-panel"
+               :class="{ collapsed: isCollapsed('stats-panel') }">
+        <div class="panel-head">
+          <h2>
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 3v18h18" /><rect x="7" y="10" width="3" height="8" /><rect x="12" y="6" width="3" height="12" /><rect x="17" y="13" width="3" height="5" /></svg>
+            分类统计
+          </h2>
+          <button class="fold-btn" title="折叠 / 展开" @click="toggleFold('stats-panel')">
+            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9" /></svg>
+          </button>
+          <span class="muted" id="stats-count">{{ statsMeta }}</span>
+        </div>
+        <div id="stats" class="stats-grid">
+          <div v-if="statsError" class="empty">加载失败: {{ statsError }}</div>
+          <div v-else-if="!statCards.length" class="empty">暂无数据</div>
+          <div v-for="c in statCards" :key="c.cat" class="stat-card">
+            <div class="stat-cat">{{ c.cat }}</div>
+            <div class="stat-total">{{ c.total }}</div>
+            <div class="stat-bar"><i :style="{ width: c.rate + '%' }" /></div>
+            <div class="stat-fixed">已采纳 {{ c.applied }} / 待审 {{ c.pending }} / 已拒绝 {{ c.rejected }}<span class="stat-rate">采纳率 {{ c.rate }}%</span></div>
+          </div>
+        </div>
+      </section>
+    </div>
   </div>
 
-  <!-- 复现用例：agentic 修复循环在沙箱里跑红→绿的那份用例（type=repro 的产出物）。
-       提案补丁不支持新建文件，所以它单独挂在这里，点采纳才会进仓库。
-       面板自己就是 <section class="panel">，不要再套一层（同 id 结构会串，
-       且 check_panel_fold 量的是各面板的 top）。 -->
-  <ArtifactsPanel label="复现用例" kind="repro" :visible="true" id-suffix="repro"
-                  empty-hint="还没有复现用例。运行流水线后，模型若写出了能先把缺陷跑红的用例，会挂在这里等你采纳。"
-                  @open="openArtifact" />
-
-  <section class="panel collapsible" id="stats-panel"
-           :class="{ collapsed: isCollapsed('stats-panel') }">
-    <div class="panel-head">
-      <h2>
-        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 3v18h18" /><rect x="7" y="10" width="3" height="8" /><rect x="12" y="6" width="3" height="12" /><rect x="17" y="13" width="3" height="5" /></svg>
-        分类统计
-      </h2>
-      <button class="fold-btn" title="折叠 / 展开" @click="toggleFold('stats-panel')">
-        <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9" /></svg>
-      </button>
-      <span class="muted" id="stats-count">{{ statsMeta }}</span>
-    </div>
-    <div id="stats" class="stats-grid">
-      <div v-if="statsError" class="empty">加载失败: {{ statsError }}</div>
-      <div v-else-if="!statCards.length" class="empty">暂无数据</div>
-      <div v-for="c in statCards" :key="c.cat" class="stat-card">
-        <div class="stat-cat">{{ c.cat }}</div>
-        <div class="stat-total">{{ c.total }}</div>
-        <div class="stat-bar"><i :style="{ width: c.rate + '%' }" /></div>
-        <div class="stat-fixed">已采纳 {{ c.applied }} / 待审 {{ c.pending }} / 已拒绝 {{ c.rejected }}<span class="stat-rate">采纳率 {{ c.rate }}%</span></div>
-      </div>
-    </div>
-  </section>
-
+  <!-- ── 通栏：知识库 ── -->
   <section class="panel collapsible" id="kb-panel"
            :class="{ collapsed: isCollapsed('kb-panel') }">
     <div class="panel-head">
@@ -413,8 +436,33 @@ onMounted(async () => {
     </div>
   </section>
 
-  <!-- ── 右侧参数抽屉：一次性输入 + 三个动作 ──
-       「刷新」也留在这里（和运行/试运行同组）：它刷的是提案/统计/知识库三份列表，
-       用的时机就是「准备跑之前先看看现状」。面板头不放按钮是为了不改动
-       .panel-head 那套 h2 + fold + 筛选的既有排布（提案面板就长那样）。 -->
+  <!-- ── 运行参数抽屉：点任务带「运行参数」滑出，Esc / 遮罩 / 完成收起 ──
+       开合状态走项目的 useModuleParams 单例（Esc 由 App.vue 外壳统一关）。
+       抽屉里放的仍是同一份 schema 字段（ParamField，id 不变）：
+       跑动中换成只读的「本批定格」（ParamLocked），跑完自动回到可编辑表单。 -->
+  <div class="df-dr-mask" :class="{ on: paramsOpen }" aria-hidden="true" @click="closeParams"></div>
+  <aside class="df-drawer" id="defect-params-drawer" :class="{ on: paramsOpen }" role="dialog"
+         aria-modal="true" aria-label="运行参数" :aria-hidden="paramsOpen ? 'false' : 'true'">
+    <div class="df-dr-head">
+      <div>
+        <h2>运行参数</h2>
+        <p>这一批怎么跑：工单范围与运行方式 · 运行中锁定为只读，本轮结束后恢复可编辑。</p>
+      </div>
+      <span class="df-dr-cnt">{{ defectFields.length }} 项 · 已改 <b>{{ paramsChanged }}</b></span>
+      <button type="button" class="df-dr-close" id="btn-defect-params-close" aria-label="关闭"
+              @click="closeParams">×</button>
+    </div>
+    <div class="df-dr-body">
+      <ParamLocked v-if="running" title="运行参数" :items="batch"
+                   note="流水线按启动时的参数推进，跑动中改这些值对这一批无效；本轮结束后表单恢复可编辑。" />
+      <div v-else class="df-dr-fields">
+        <ParamField v-for="f in defectFields" :key="f.key" :field="f" :model="params" variant="rail" />
+      </div>
+      <div class="info-note dh-note" id="dry-warn">「试运行」只拉取 ONES 工单并 AI 定位问题（不生成提案、不进审批、不写文件），用来独立验证连通性和定位效果。<br>「运行」走完整流水线产出提案（补丁 + diff + 闸门结果 + 截图），同样不改动目标仓库，人工采纳才写工作区（不 commit、不 push）。<br>运行过程中可实时看到每个阶段的进展，以及大模型的思考与输出。</div>
+    </div>
+    <div class="df-dr-foot">
+      <small>参数即改即生效 · 下一次运行使用当前参数</small>
+      <button type="button" class="df-dr-done" @click="closeParams">完成</button>
+    </div>
+  </aside>
 </template>

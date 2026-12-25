@@ -30,6 +30,9 @@ import './styles/selftest.css'
 import './styles/logs.css'
 import './styles/pulse.css'
 import './styles/workspaces.css'
+// 缺陷修复（2026-12-25 方案 A 落地）：指挥中枢版式 —— 任务带 + 三栏 + 通栏知识库 +
+// 运行参数抽屉。排在 workspaces.css 之后：覆盖各页签里退役的旧版 #pane-defect 网格。
+import './styles/defect.css'
 import './styles/chat.css'
 
 import { loadParamSchema } from './composables/useParamSchema.js'

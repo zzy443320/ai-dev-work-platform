@@ -69,21 +69,6 @@
 .workspace-config-form .settings-group { margin: 0; }
 .workspace-config .ck-card { min-height: 0; }
 
-#pane-defect.active {
-  grid-template-columns: minmax(220px, .65fr) minmax(0, 1.75fr);
-  grid-template-areas: 'hero hero' 'tower review' 'verdict review' 'repro repro' 'stats stats' 'kb kb';
-  align-items: start;
-}
-#pane-defect > .defect-hero { grid-area: hero; }
-#pane-defect > #proposal-panel { grid-area: tower; }
-#pane-defect > #inspector-panel { grid-area: review; }
-#pane-defect > #today-verdict { grid-area: verdict; }
-#pane-defect > #artifact-panel-repro { grid-area: repro; }
-#pane-defect > #stats-panel { grid-area: stats; }
-#pane-defect > #kb-panel { grid-area: kb; }
-#pane-defect .dh-body { grid-template-columns: minmax(0, 1fr); }
-#pane-defect .dh-params { border: 0; padding: 0; }
-#pane-defect .dh-note { margin: 4px 0 0; }
 .workspace-stage { display: grid; gap: 6px; padding: 6px 12px; }
 .workspace-stages { list-style: none; display: grid; grid-template-columns: repeat(5, minmax(0,1fr)); gap: 10px; margin: 0; padding: 0; }
 .workspace-stages li { border-top: 2px solid var(--line2); padding-top: 6px; color: var(--muted); }
@@ -144,9 +129,8 @@
   .workspace-config-nav { display: flex; flex-wrap: wrap; }
   .workspace-metrics { grid-template-columns: repeat(2, minmax(0,1fr)); }
   .pulse-main :is(#pane-req, #pane-apidebug).active:has(> .workspace-input-rail),
-  .pulse-main #pane-team.active, .pulse-main #pane-defect.active { grid-template-columns: minmax(0,1fr); }
+  .pulse-main #pane-team.active { grid-template-columns: minmax(0,1fr); }
   #pane-team.active { grid-template-areas: 'run' 'history' 'cockpit'; }
-  #pane-defect.active { grid-template-areas: 'hero' 'tower' 'review' 'verdict' 'repro' 'stats' 'kb'; }
   .workspace-stages { gap: 5px; font-size: 11px; }
   #pane-reqdev .workspace-input-rail .prail-body { grid-template-columns: minmax(0,1fr); }
 }
