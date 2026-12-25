@@ -500,6 +500,7 @@ function statusTextOf(s) {
   const st = s || ''
   if (st === 'proposed') return '待审批'
   return ({ pending: '待审批', gate_failed: '闸门未通过', invalid: '无法生成补丁',
+    local_fix: '本地改动已审阅',
     applied: '已采纳', apply_failed: '采纳失败', rejected: '已拒绝' })[st] || st
 }
 
@@ -517,6 +518,9 @@ const AGENT_BADGE = {
   checks_pass: ['good', '验收全绿'],
   unverified: ['mid', '未经验证'],
   agent_disabled: ['mid', '一次成型'],
+  local_fix_verified: ['good', '本地改动已验证'],
+  local_fix_unverified: ['mid', '本地改动待核实'],
+  local_fix_insufficient: ['bad', '本地改动不充分'],
   not_converged: ['bad', '未收敛'],
   budget_exhausted: ['bad', '预算用尽'],
   no_patch: ['bad', '无补丁'],
@@ -538,8 +542,9 @@ export function renderRunResults(data) {
     + `${data.wrote_any_files === false ? '未写入目标仓库任何文件（wrote_any_files=false）。' : ''}`
     + ' 请在「待审批提案」里逐条审 diff 后再采纳。</div>'
   const rows = results.map((x) => {
+    const localFiles = (x.local_files || []).map((f) => `<code>${esc(f)}</code>`).join(' ')
     const files = (x.files || []).map((f) => `<code>${esc(f)}</code>`).join(' ')
-      || '<i>无文件改动</i>'
+      || localFiles || '<i>无文件改动</i>'
     const errs = (x.errors || []).map((e) => `<li>${esc(e)}</li>`).join('')
     const warns = (x.warnings || []).map((w) => `<li>${esc(w)}</li>`).join('')
     return '<div class="run-row">'
@@ -557,6 +562,9 @@ export function renderRunResults(data) {
         ? (looksNonFrontendLoose(x)
           ? '<div class="run-warn">模型判断根因不在前端仓库（见下方根因与证据链），未生成前端补丁——建议转后端/接口排查，或在工单补充后端日志后重跑。</div>'
           : '<div class="run-bad">未生成可应用补丁：模型没给出可用 SEARCH/REPLACE 块，这条提案没有 diff 可采纳，只会沉淀分析卡片。</div>')
+        : '')
+      + (x.status === 'local_fix'
+        ? `<div class="run-root">本地改动审阅：${esc(x.outcome_summary || x.root_cause || '')}</div>`
         : '')
       + (errs ? `<ul class="run-iss bad">${errs}</ul>` : '')
       + (warns ? `<ul class="run-iss warn">${warns}</ul>` : '')

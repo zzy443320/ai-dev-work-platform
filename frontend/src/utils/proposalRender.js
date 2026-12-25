@@ -3,7 +3,7 @@
 // pmShots/pmConsole/pmBlocks）的逐行移植 —— 输出的 HTML 与旧版逐字节一致，
 // 既有用例与 style.css 的选择器都按它写的。
 import { escapeHtml } from './format.js'
-import { GATE_TEXT, PAGE_STATUS_TEXT, PAGE_VERDICT_TEXT, STATUS_TEXT, agentLabel, agentTone, looksNonFrontend, mdBold } from './labels.js'
+import { GATE_TEXT, LOCAL_VERDICT_TEXT, PAGE_STATUS_TEXT, PAGE_VERDICT_TEXT, STATUS_TEXT, agentLabel, agentTone, looksNonFrontend, mdBold } from './labels.js'
 import { relTime } from './format.js'
 
 /** 先例的「人工结局」中文（与后端 _human_decision 的取值一一对应） */
@@ -113,6 +113,90 @@ function shortKbPath(p) {
  * 补丁无关的静态闸门」。这里把每一轮的候选补丁、命令真实退出码与输出原文摆出来，
  * 让人工复核时看的是证据而不是模型的作文。
  */
+function pmLocalReview(a) {
+  const lr = a.local_review || {}
+  if (!lr || !lr.detected) return ''
+  const v = lr.verdict || {}
+  const check = lr.check || {}
+  const tone = { correct: '', partial: 'warn', wrong: 'bad' }[v.verdict] || ''
+  const outcomeTone = agentTone(lr.outcome)
+  let html = `<h4>本地改动审阅 <span class="tag agent-${outcomeTone}">`
+    + `${escapeHtml(agentLabel(lr.outcome || ''))}</span></h4>`
+  const files = lr.files || []
+  if (files.length) {
+    html += `<div class="pm-line"><b>未提交改动</b><span>${files.map((f) => {
+      const stat = (f.added || f.removed) ? ` <span class="muted">+${f.added || 0}/−${f.removed || 0}</span>` : ''
+      return `<code>${escapeHtml(f.path || '')}</code>${stat}`
+    }).join(' ')}</span></div>`
+  }
+  html += '<p class="muted">这些文件在工作区里有未提交改动：流水线把沙箱基线回退到 HEAD'
+    + '（未包含本地改动），再把本地改动当作待审补丁套进沙箱真跑验证——全程不写你的工作区。</p>'
+  if (lr.diff) {
+    html += `<details class="fold"><summary>本地改动 diff（${escapeHtml(String(lr.diff.length))} 字符）`
+      + `</summary><pre class="diff">${diffLines(lr.diff)}</pre></details>`
+  }
+  const checks = check.checks || {}
+  if (Object.keys(checks).length) {
+    html += '<div class="pm-line"><b>沙箱验证（套上本地改动）</b>'
+      + '<span>基线 = 这些文件回退到 HEAD 的版本</span></div>'
+    html += `<ul class="check-list">${Object.entries(checks).map(([k, c]) => {
+      const mark = c.ok ? 'ok' : 'bad'
+      return `<li class="${mark}"><div class="check-head"><b>${escapeHtml(k)}</b>`
+        + `<code>${escapeHtml(c.cmd || '')}</code>`
+        + `<span>退出码 ${escapeHtml(String(c.returncode === undefined ? '?' : c.returncode))}</span>`
+        + `</div>${c.ok ? '' : `<pre class="check-out">${escapeHtml(c.output || '')}</pre>`}</li>`
+    }).join('')}</ul>`
+  }
+  const ver = check.verification || {}
+  if (Object.keys(ver).length) {
+    html += '<div class="pm-line"><b>与基线对比</b><span>'
+      + ((ver.fixed || []).length ? `转绿：${escapeHtml(ver.fixed.join(', '))} ` : '')
+      + ((ver.regressions || []).length ? `⚠ 新弄坏：${escapeHtml(ver.regressions.join(', '))} ` : '')
+      + ((ver.still_failing || []).length ? `仍失败：${escapeHtml(ver.still_failing.join(', '))}` : '')
+      + '</span></div>'
+  }
+  if (check.repro_green) {
+    const path = (a.repro || {}).path || '复现用例'
+    html += `<div class="pm-line"><b>复现用例</b><span>套上本地改动后转绿：`
+      + `<code>${escapeHtml(path)}</code></span></div>`
+  }
+  const pg = check.page_after || {}
+  if (Object.keys(pg).length) {
+    const pv = pg.verdict || ''
+    html += `<div class="pm-line${pv === 'gone' ? '' : ' bad'}"><b>页面复验（本地改动后）</b><span>`
+      + `${escapeHtml(PAGE_STATUS_TEXT[pg.status] || pg.status || '—')}`
+      + (pv ? ` · 判读 ${escapeHtml(PAGE_VERDICT_TEXT[pv] || pv)}` : '') + '</span></div>'
+    if (pg.evidence) html += kv('判读依据', pg.evidence)
+    if (pg.reason) html += kv('没做成的原因', pg.reason, 'bad')
+  }
+  if (v.verdict) {
+    html += `<div class="pm-line${tone ? ' ' + tone : ''}"><b>模型审阅</b><span>`
+      + `${escapeHtml(LOCAL_VERDICT_TEXT[v.verdict] || v.verdict)}`
+      + (v.minimal === true ? ' · 判定为最小改动'
+        : (v.minimal === false ? ' · 认为可以更小（见判断依据）' : '')) + '</span></div>'
+    if (v.summary) html += kv('审阅摘要', v.summary)
+    if ((v.findings || []).length) {
+      html += `<ul class="iss-list ${tone || 'warn'}">${v.findings.map((x) => `<li>${escapeHtml(x)}</li>`).join('')}</ul>`
+    }
+    if ((v.missing || []).length) {
+      html += `<div class="pm-line bad"><b>遗漏 / 待补</b><span>${escapeHtml(v.missing.join('；'))}</span></div>`
+    }
+    if ((v.citations_ok || []).length) {
+      const snips = v.citation_snippets || {}
+      html += '<details class="fold"><summary>引用处的真实代码行（系统读取，非模型转述）</summary>'
+        + `<pre class="diff">${escapeHtml(Object.keys(snips).map((k) => `${k}  ${snips[k]}`).join('\n'))}</pre></details>`
+    }
+    if ((v.citations_bad || []).length) {
+      html += `<div class="pm-line bad"><b>戳穿的引用</b><span>`
+        + `<code>${escapeHtml(v.citations_bad.join('、'))}</code> 在仓库里读不到——编造或路径写错。</span></div>`
+    }
+  } else if (lr.outcome === 'local_fix_insufficient') {
+    html += '<div class="pm-line bad"><b>模型审阅</b><span>模型判定本地改动不充分/不正确，'
+      + '但没给出审阅结论或增量补丁。</span></div>'
+  }
+  return html
+}
+
 function pmAgent(p) {
   const a = p.agent || {}
   if (!a || !Object.keys(a).length) {
@@ -126,6 +210,7 @@ function pmAgent(p) {
     + `${escapeHtml(String(a.elapsed_seconds ?? '—'))}s（预算 ${escapeHtml(String(a.max_rounds ?? '—'))} 轮）`
     + (a.best_round ? ` · 最终采用第 ${escapeHtml(String(a.best_round))} 轮的补丁` : '') + '。</p>'
   if (a.final_summary) html += kv('AI 的结论', a.final_summary)
+  html += pmLocalReview(a)
 
   const base = a.baseline || {}
   if (Object.keys(base).length) {
@@ -302,6 +387,12 @@ function pmDiff(p) {
   const changes = (p.patch || {}).changes || []
   let html = '<h4>逐文件 diff</h4>'
   if (!changes.length) {
+    const lr = (p.agent || {}).local_review || {}
+    if (lr.detected && lr.diff) {
+      return html + '<p class="muted">没有待采纳的补丁：本次审阅的对象是工作区里已有的本地改动'
+        + '（流水线不会把它写回你的仓库）。</p>'
+        + `<pre class="diff">${diffLines(lr.diff)}</pre>`
+    }
     return html + '<p class="muted">没有生成任何文件改动 —— 见下方“补丁错误”。</p>'
   }
   html += changes.map((c) => {
@@ -352,6 +443,10 @@ function pmGate(p) {
 
 function pmIssues(p) {
   const patch = p.patch || {}
+  if (p.status === 'local_fix' && !(patch.changes || []).length) {
+    return '<h4>补丁错误与告警</h4><p class="muted">本地改动审阅没有待采纳补丁；'
+      + '验证结果与模型审阅结论见「执行轨迹 → 修复轨迹 → 本地改动审阅」。</p>'
+  }
   const errs = patch.errors || [], rej = patch.rejected || [], warn = patch.warnings || []
   let html = '<h4>补丁错误与告警</h4>'
   if (!errs.length && !rej.length && !warn.length) {
@@ -466,7 +561,7 @@ export function pmMeta(p) {
     ['分类', analysis.category],
     ['优先级', p.defect && p.defect.priority],
     ['AI', analysis.ai_mode],
-    ['补丁', patch.ok ? '可应用' : '无法应用'],
+    ['补丁', p.status === 'local_fix' ? '无需补丁（本地改动审阅）' : (patch.ok ? '可应用' : '无法应用')],
     ['分支', `${pre.current_branch || '未知'}${pre.expected_branch ? ` → 期望 ${pre.expected_branch}` : ''}`],
     ['工作区', pre.dirty ? '有未提交改动' : '干净'],
     ['创建', relTime(p.created)],
@@ -516,6 +611,14 @@ export function proposalActions(p) {
     a.approve.hidden = true
     a.reject.hidden = true
     a.approve.title = a.reject.title = '提案已拒绝，只读'
+    return a
+  }
+  if (st === 'local_fix') {
+    // 本地改动审阅只出结论，没有需要采纳的补丁（工作区里已经躺着这份改动了）
+    a.approve.hidden = true
+    a.force.hidden = true
+    a.forceLine.hidden = true
+    a.approve.title = '这是对工作区已有改动的审阅结论，没有需要采纳的补丁'
     return a
   }
   if (forceNeeded) {

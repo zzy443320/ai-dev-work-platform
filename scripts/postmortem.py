@@ -43,7 +43,7 @@ _PREEXISTING_NAMES = ("typecheck", "lint", "test", "build", "tsc", "eslint")
 
 # 已修类：这些类在本仓库里已经有护栏 + 回归用例，重现时先重跑、再查机制
 # 「健康」类：不需要动作，不算「新问题」噪声
-_HEALTHY = ("shipped", "patch_ready", "human_rejected")
+_HEALTHY = ("shipped", "patch_ready", "human_rejected", "local_fix_verified")
 
 CLASSES: Dict[str, Dict] = {
     "patch_ready": {
@@ -59,6 +59,24 @@ CLASSES: Dict[str, Dict] = {
         "next": [],
         "mechanism": "",
         "case": "",
+    },
+    "local_fix_verified": {
+        "label": "本地改动已验证有效",
+        "why": "工作区里已有用户的未提交改动，沙箱验证成立（复现红→绿 / 页面 gone），"
+               "不再另出补丁。",
+        "next": ["确认工作区里那份改动无误后正常提交即可（流水线不会写你的仓库）。"],
+        "mechanism": "本地改动审阅（FixAgent review 模式 + local_change_check）",
+        "case": "tests/check_local_change_review.py",
+    },
+    "local_fix_review": {
+        "label": "本地改动审阅未通过/未验证",
+        "why": "工作区里已有用户的未提交改动，但沙箱没拿到强证据，或模型判定它不充分/不正确"
+               "且没交出增量补丁。",
+        "next": ["打开提案看「本地改动审阅」：验证结果（命令/复现/页面）与模型给的 missing；",
+                 "按 missing 改本地改动后重跑，或让流水线继续出增量补丁。",
+                 "页面不可达/没有复现手段时只能算未验证，别当成「已修好」。"],
+        "mechanism": "本地改动审阅（FixAgent review 模式 + local_change_check）",
+        "case": "tests/check_local_change_review.py",
     },
     "human_rejected": {
         "label": "人工否决",
@@ -449,6 +467,14 @@ def classify(record: Dict) -> Dict:
 
     if status == "applied":
         key, ev = "shipped", ["decision/apply 已落盘"]
+    elif status == "local_fix":
+        okind = str((record.get("outcome") or {}).get("kind") or "")
+        if okind == "local_fix_verified":
+            key, ev = "local_fix_verified", ["本地改动审阅通过（local_fix_verified）"]
+        else:
+            key = "local_fix_review"
+            ev = [f"outcome.kind={okind or '—'}",
+                  str((record.get("outcome") or {}).get("summary") or "")[:180]]
     elif status == "rejected":
         reason = str(_dig(record, "decision", "reason")
                      or _dig(record, "decision", "note") or "")[:140]

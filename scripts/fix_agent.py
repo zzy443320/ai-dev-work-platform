@@ -87,13 +87,19 @@ CONCLUSION_PERSISTS = "symptom_persists"
 # 人点了「停止」：既不等于没修好，也不等于预算用尽。混进 budget_exhausted 会让人
 # 以为模型尽力了，而实际是这一版根本没跑完——提案要标得清清楚楚。
 CONCLUSION_CANCELLED = "cancelled"
+# 工作区里已经有用户自己改的代码（未提交）：流水线把这份改动当作「待审补丁」，
+# 在沙箱里按「回退到 HEAD 的基线 → 套上本地改动」真跑验证，再给审阅结论。
+CONCLUSION_LOCAL_VERIFIED = "local_fix_verified"          # 本地改动已验证有效（有强证据）
+CONCLUSION_LOCAL_UNVERIFIED = "local_fix_unverified"      # 本地改动审阅过，但证据不足
+CONCLUSION_LOCAL_INSUFFICIENT = "local_fix_insufficient"  # 本地改动不充分/不正确，且没给增量补丁
 
 # 结论 → 是否需要人工介入（写进提案，UI 直接读这个字段决定徽标颜色）
 NEEDS_HUMAN = {CONCLUSION_STALLED, CONCLUSION_BUDGET, CONCLUSION_NO_PATCH,
                CONCLUSION_NO_SANDBOX, CONCLUSION_DISABLED, CONCLUSION_PERSISTS,
                CONCLUSION_CANCELLED,
                # 后端归因天然要人转交；"未验证"那档更需要人先看证据
-               CONCLUSION_BACKEND, CONCLUSION_BACKEND_UNVERIFIED, CONCLUSION_ADAPTED}
+               CONCLUSION_BACKEND, CONCLUSION_BACKEND_UNVERIFIED, CONCLUSION_ADAPTED,
+               CONCLUSION_LOCAL_UNVERIFIED, CONCLUSION_LOCAL_INSUFFICIENT}
 
 # verified 是**靠什么**验出来的，证据强度差一个量级，必须分开标：
 #   repro-test   针对工单现象写的单测，从不绿到绿 —— 最接近「缺陷被修好了」
@@ -210,7 +216,7 @@ BROWSER_RULES = """\
 """
 
 
-def _tools_text(browser: bool = False) -> str:
+def _tools_text(browser: bool = False, review: bool = False) -> str:
     rows = [
         ("repo_list", "列目录：{\"path\": \"packages/app/src\"}"),
         ("repo_read", "读文件：{\"path\": \"…\", \"start\": 120, \"end\": 160}；"
@@ -228,8 +234,16 @@ def _tools_text(browser: bool = False) -> str:
                     "\"handoff\":\"给后端的话术\",\"cleanup\":\"后端修好后前端该撤什么\"}"),
         ("give_up", "认输转人工：{\"action\":\"give_up\",\"reason\":\"…\"}"),
     ]
+    if review:
+        rows.insert(4, ("review", "审阅本地改动的结论（整条回复只有这个 JSON）："
+                                  "{\"action\":\"review\",\"verdict\":\"correct|partial|wrong\","
+                                  "\"minimal\":true,\"summary\":\"…\",\"findings\":[…],"
+                                  "\"missing\":[…],\"citations\":[\"路径:行号\"]}"))
+        rows.insert(4, ("local_change_check",
+                        "把工作区里未提交的改动当作补丁，在沙箱里跑一次完整验证"
+                        "（验收命令 + 复现用例 + 页面复验），回给你真实结果：{}"))
     if browser:
-        rows.insert(5, ("browser_look",
+        rows.insert(6 if review else 5, ("browser_look",
                         "在沙箱 dev server 里亲眼看一次页面（截图会作为图像发给你）："
                         "{\"path\": \"/工单路由\", \"actions\": [{\"op\": \"click\", "
                         "\"target\": \"CSS选择器\"}], \"with_patch\": \"last\"}。"
@@ -238,6 +252,35 @@ def _tools_text(browser: bool = False) -> str:
     head = ("一轮回复里可以给 **1~3 个**动作 JSON（按出现顺序执行；第 4 个起本轮不执行）。"
             "要同时读几个文件、搜几组词，**一轮一起给**最省轮次。\n")
     return head + "\n".join(f"- `{n}` {d}" for n, d in rows)
+
+
+LOCAL_RULES = """\
+## 本地改动审阅（本次工作区里有未提交改动）
+- 种子「工作区未提交改动」里列出的文件是**用户自己改过、还没提交的代码**，不是仓库基线。
+  沙箱基线已经把这些文件回退到 HEAD（未修复状态）；你 `repo_read` 看到的仍是含本地改动的
+  工作区内容。
+- 先定位根因文件（repo_grep / repo_read）。然后分两种情况：
+  1. **根因就在这些本地改动里** → 你的任务从「写补丁」变成「审阅这份改动」：
+     a. 若仓库有复现跑器，先按复现规矩用 `repro_add` 在沙箱里把工单现象跑红（沙箱当前
+        正是去掉本地改动的基线）；没有跑器可跳过。
+     b. 调 `local_change_check`：系统把本地改动当作补丁套进沙箱，真跑验收命令 + 复现用例
+        + 页面复验，把真实结果回给你（跑完自动回到基线）。
+     c. 依据真实结果给出审阅结论（**整条回复只有一个 JSON**）：
+        {"action":"review","verdict":"correct|partial|wrong","minimal":true|false,
+         "summary":"一句话结论","findings":["判断依据 / 更小的改法 / 副作用"],
+         "missing":["partial/wrong 时写清缺什么"],"citations":["路径:行号"]}
+        - 有强证据（复现用例红→绿，或页面判读 gone）且覆盖工单现象、无回归 → `correct`；
+          如果发现能用更小的改动达到同样效果，把更小改法写进 findings 并把 `minimal` 标成
+          false（结论仍是 correct）。
+        - 只让 lint/tsc 跑绿、或页面复验没做成（unusable/skipped），不能宣称「现象已消失」，
+          `correct` 也只能算未验证。
+        - 判定 `partial` / `wrong` 时**不要到此为止**：接着交一份基于当前工作区原文的
+          SEARCH/REPLACE 增量补丁（SEARCH 必须照抄 repo_read 看到的当前内容），系统会照常
+          验证并作为可采纳提案。
+  2. **本地改动与本工单无关**（例如 config 调整）→ 按正常修复流程处理，不要调用 review，
+     并在最终说明里点一句本地改动与缺陷无关。
+- 除非发现本地改动有缺漏/错误，不要另交一份与本地改动等价的补丁。
+"""
 
 
 # ------------------------------------------------------------------ 动作解析
@@ -261,6 +304,8 @@ def parse_action(text: str) -> Optional[Dict]:
                 "reason": str(obj.get("reason") or obj.get("evidence") or "")[:1500]}
     if action == "verdict":
         return {"verdict": True, "raw": obj}
+    if action == "review":
+        return {"review": True, "raw": obj}
     if action not in ("call", "tool"):
         return None
     args = obj.get("arguments")
@@ -323,6 +368,20 @@ def parse_embedded_action(text: str) -> Optional[Dict]:
     """兼容入口：取夹带工具调用里的**最后一个**（空块占位场景下的真实意图）。"""
     calls = parse_embedded_actions(text)
     return calls[-1] if calls else None
+
+
+def extract_review_action(text: str) -> Optional[Dict]:
+    """从「正文 + review JSON」的回复里捞出审阅结论（整条回复不是纯 JSON 时的兜底）。"""
+    t = _strip_dsml(text or "")
+    found: Optional[Dict] = None
+    for m in re.finditer(r"\{", t):
+        try:
+            obj, _end = json.JSONDecoder().raw_decode(t[m.start():])
+        except Exception:
+            continue
+        if isinstance(obj, dict) and str(obj.get("action") or "").strip().lower() == "review":
+            found = obj
+    return found
 
 
 def compare_with_baseline(baseline: Dict[str, bool], after: Dict[str, bool]) -> Dict:
@@ -403,6 +462,13 @@ class FixAgent:
         self.reader = RepoReader(str(self.repo_root), tools_enabled=True)
         self.probes: List[Dict] = []
         self.verdict: Dict = {}
+        # 本地改动审阅：_local 是 seed 传入的 {files, diff, base, work}，base/work 用来
+        # 在沙箱里切换「未修复基线」与「用户改动版」两种状态；local_check 是它的真实验证结果。
+        self._local: Dict = {}
+        self._review_mode = False
+        self.local_check: Dict = {}
+        self.review: Dict = {}
+        self._baseline_cmds: Dict = {}
         self._shots = 0
         self.page_after: Dict = {}
         # browser_look 的状态：次数预算、待回喂的截图、最近一份构建过的补丁
@@ -495,6 +561,7 @@ class FixAgent:
             "repro": {},
             "page_after": {},
             "verdict": {},
+            "local_review": {},
             "probes": [],
             "contract_flags": {},
             "verified_via": "",
@@ -510,6 +577,10 @@ class FixAgent:
         self.reader = RepoReader(str(self.repo_root), tools_enabled=True)
         self.probes: List[Dict] = []
         self.verdict: Dict = {}
+        self._local = dict(seed.get("local_change") or {})
+        self._review_mode = bool(self._local.get("base"))
+        self.local_check = {}
+        self.review = {}
         self.repro: Dict = {"attempted": False, "status": "none", "path": "",
                             "content": "", "harness": (self.harness.to_dict()
                                                        if self.harness else {}),
@@ -545,7 +616,18 @@ class FixAgent:
             commands = []
             result["notes"].append(f"验收命令解析失败：{e}")
 
+        if self._review_mode:
+            # 沙箱建立时已同步了工作区改动；本地改动审阅的「基线」必须是**去掉这些改动**
+            # 的 HEAD 版本，否则基线已经修好，红→绿对比无从谈起。
+            self._set_local_state(sandbox, "base")
+            n = len(self._local.get("files") or [])
+            note = (f"检测到工作区里有 {n} 个未提交改动：沙箱基线已把这些文件回退到 HEAD"
+                    "（基线=未包含本地改动），本地改动会被当作待审补丁单独验证")
+            result["notes"].append(note)
+            self._stage(note, status="done", stage="本地改动")
+
         baseline, baseline_notes = self._baseline(sandbox, commands)
+        self._baseline_cmds = baseline
         result["baseline"] = baseline
         result["notes"].extend(baseline_notes)
         if self.harness is None:
@@ -580,6 +662,8 @@ class FixAgent:
         verdict_tries = 0
         verdict_asked = False
         adapted = False
+        review_tries = 0
+        review_pushed = False
         self._model_failures = 0
         self._last_ask_error = ""
         # 到目前交过几次补丁（`_prompt` 要在「倒数第二轮」提醒里用，见那处注释）
@@ -632,6 +716,13 @@ class FixAgent:
                     continue
                 self._model_failures = 0
                 action = parse_action(text)
+                if not action:
+                    # 审阅结论常写成「一句说明 + review JSON」：没有工具调用、也没有补丁块时，
+                    # 把夹带的 review 对象当成 action，别让这一轮空转成 noop。
+                    if not parse_embedded_actions(text):
+                        raw_review = extract_review_action(text)
+                        if raw_review and not parse_blocks(text)[0]:
+                            action = {"review": True, "raw": raw_review}
                 if action and action.get("give_up"):
                     limit_now = self.max_rounds + self._extra_rounds_granted
                     # 现实里的典型死法：第 7/7 轮时模型还差一次读取，被「最后一轮禁止调工具」
@@ -683,6 +774,62 @@ class FixAgent:
                         broke_early = True
                         break
                     continue
+                if action and action.get("review"):
+                    raw_review = action.get("raw")
+                    rv = self._take_review(raw_review)
+                    if not rv.get("ok"):
+                        context.append(
+                            f"### 系统（第 {rnd} 轮 · 审阅结论格式不对）\n{rv.get('error')}")
+                        continue
+                    prev_review = self.review or {}
+                    # 被打回后重发的结论常只写 summary/verdict：此前找到的遗漏点与判断依据
+                    # 不能因此丢掉，合并保留给最终提案。
+                    for key in ("missing", "findings"):
+                        if not rv.get(key) and prev_review.get(key):
+                            rv[key] = list(prev_review[key])
+                    self.review = rv
+                    verdict_kind = rv.get("verdict")
+                    ok_ev = self._local_review_ok(self.local_check)
+                    if verdict_kind == "correct":
+                        if ok_ev:
+                            conclusion = CONCLUSION_LOCAL_VERIFIED
+                            broke_early = True
+                            break
+                        check_bad = bool(self.local_check) and str(
+                            self.local_check.get("conclusion") or "") in (
+                            "failing", "regression", CONCLUSION_PERSISTS)
+                        if review_tries < 1 \
+                                and rnd < self.max_rounds + self._extra_rounds_granted:
+                            review_tries += 1
+                            why = ("你还没调用 `local_change_check` 把本地改动放进沙箱真跑验证"
+                                   if not self.local_check else
+                                   "沙箱里本地改动的验证结果并不支持「修好了」"
+                                   f"（conclusion={self.local_check.get('conclusion')}）")
+                            context.append(
+                                f"### 系统（第 {rnd} 轮 · 审阅结论先不采信）\n"
+                                f"你判了 correct，但{why} —— 只靠读代码说「应该修好了」不算证据。"
+                                "请先调用 `local_change_check` 拿真实结果；若结果确实不支持，"
+                                "请改判 partial/wrong 并交一份基于当前工作区原文的 "
+                                "SEARCH/REPLACE 增量补丁，再重新给结论。")
+                            continue
+                        conclusion = (CONCLUSION_LOCAL_INSUFFICIENT if check_bad
+                                      else CONCLUSION_LOCAL_UNVERIFIED)
+                        broke_early = True
+                        break
+                    # partial / wrong：先逼它给出增量补丁，而不是把活推回人工
+                    if not attempts and not review_pushed \
+                            and rnd < self.max_rounds + self._extra_rounds_granted:
+                        review_pushed = True
+                        context.append(
+                            f"### 系统（第 {rnd} 轮 · 判定不充分但不许到此为止）\n"
+                            "你判定本地改动 partial/wrong，但还没交任何增量补丁。请基于上面"
+                            "的 missing/findings 交一份 SEARCH/REPLACE 增量补丁（SEARCH 必须"
+                            "照抄 repo_read 看到的当前工作区原文）；如果确实给不出补丁，"
+                            "把同一份 review 结论重新输出一遍并在 summary 里写清卡点。")
+                        continue
+                    conclusion = CONCLUSION_LOCAL_INSUFFICIENT
+                    broke_early = True
+                    break
                 if action and action.get("tool"):
                     context.extend(self._exec_tool(action["tool"], action["arguments"],
                                                    reader, sandbox, commands, rnd))
@@ -844,6 +991,25 @@ class FixAgent:
             result["notes"].append(
                 "前端兼容层已写好并通过验证，但根因在上游契约："
                 + str((self.verdict or {}).get("handoff") or "")[:200])
+        if self._review_mode:
+            result["local_review"] = self._local_review_payload(conclusion)
+            if conclusion in (CONCLUSION_LOCAL_VERIFIED, CONCLUSION_LOCAL_UNVERIFIED,
+                              CONCLUSION_LOCAL_INSUFFICIENT):
+                summary = str((self.review or {}).get("summary") or "").strip()
+                if summary:
+                    result["final_summary"] = summary
+                if conclusion == CONCLUSION_LOCAL_VERIFIED:
+                    via = str((self.local_check or {}).get("verified_via") or "")
+                    if via:
+                        result["verified_via"] = via
+                elif conclusion == CONCLUSION_LOCAL_UNVERIFIED:
+                    result["notes"].append(
+                        "本地改动已审阅，但沙箱里没有拿到「现象已消失」的强证据"
+                        "（复现用例红→绿 / 页面判读 gone）：结论为未验证，请人工确认。")
+                elif conclusion == CONCLUSION_LOCAL_INSUFFICIENT:
+                    result["notes"].append(
+                        "本地改动被判定不充分/不正确，且模型没有交出可应用的增量补丁；"
+                        "请按审阅结论里的遗漏点修改后再重跑。")
         result["conclusion"] = conclusion
         result["needs_human"] = conclusion in NEEDS_HUMAN
         result["browser_looks"] = self.looks_used
@@ -897,7 +1063,7 @@ class FixAgent:
         parts = [
             "## 任务\n处理下面这条缺陷工单。你可以用工具查仓库、提交候选补丁、"
             "在沙箱里跑命令。每提交一次补丁，系统都会给你**真实的**验证结果。\n\n"
-            "### 可用工具\n" + _tools_text(browser=has_browser)
+            "### 可用工具\n" + _tools_text(browser=has_browser, review=self._review_mode)
             + f"\n\n轮次预算：{limit} 轮。**每一次你的回复都算一轮**（查代码也算），"
             "所以「一轮多给几个动作」直接决定你能查多少代码。",
             READ_RULES,
@@ -907,6 +1073,8 @@ class FixAgent:
             + "\n- 工具里的 path 一律用相对仓库根的形式。",
             "\n".join(_fit_notes(context, self.note_budget)),
         ]
+        if self._review_mode:
+            parts.insert(4, LOCAL_RULES)
         if has_browser:
             # 别用 .format：本节里有 JSON 花括号，format 会把它们当格式字段解析
             parts.insert(5, BROWSER_RULES.replace("{max_looks}", str(self.looks_max)))
@@ -1041,6 +1209,7 @@ class FixAgent:
                 "（可能是工单信息不准，也可能是上一版修错了文件）。",
             ]
             lines.append("\n".join(rework_lines))
+        lines.append(self._local_seed())
         lines.append(self._repro_seed())
         if baseline:
             fail = [k for k, v in baseline.items() if not v.get("ok")]
@@ -1058,6 +1227,196 @@ class FixAgent:
                          "package.json 里也没有 type-check/lint/test 脚本）。**你拿不到任何"
                          "真实运行结果**，只能靠读代码保证正确性——这种情况下把改动做到最小，"
                          "并在最终说明里写清「未经验证，需人工跑一遍」。")
+        return "\n".join(lines)
+
+    def _local_seed(self) -> str:
+        """把工作区里未提交的改动交给模型：它是「待审补丁」，不是仓库基线。"""
+        if not self._review_mode:
+            return ""
+        files = list(self._local.get("files") or [])
+        names = "、".join(f"`{f.get('path')}`" for f in files[:8]) or "（未知）"
+        lines = [
+            "## 工作区未提交改动（用户可能已自行修复；**不是仓库基线**）",
+            f"- 有未提交改动的文件（相对 HEAD）：{names}",
+            "- 沙箱基线已把这些文件回退到 HEAD（未包含本地改动）；`repo_read` 读到的仍是"
+            "含本地改动的工作区内容。",
+            "- 如果根因就在这些改动里：先 `local_change_check` 把它们当补丁跑一遍真实验证，"
+            "再给 `review` 结论（见「本地改动审阅」）；如果与本工单无关，按正常流程修。",
+            "```diff\n" + _clip(str(self._local.get("diff") or ""), 8000) + "\n```",
+        ]
+        return "\n".join(lines)
+
+    # ------------------------------------------------------------- 本地改动审阅
+    def _set_local_state(self, sandbox: Sandbox, which: str) -> None:
+        """切换沙箱里本地改动涉及文件的状态：base=HEAD（未修复基线）/ work=工作区（用户改动版）。"""
+        src = self._local.get(which) or {}
+        for rel, content in src.items():
+            try:
+                sandbox.write(rel, content)
+            except Exception:
+                pass
+
+    def _take_review(self, raw: Dict) -> Dict:
+        """收下模型对本地改动的审阅结论，并核查它引用的代码位置。"""
+        obj = raw if isinstance(raw, dict) else {}
+        verdict = str(obj.get("verdict") or "").strip().lower()
+        if verdict not in ("correct", "partial", "wrong"):
+            return {"ok": False,
+                    "error": "review 结论的 verdict 只能是 correct / partial / wrong，"
+                             "且必须整条回复是一个完整 JSON（不能只写散文）。"}
+        minimal_raw = obj.get("minimal")
+        minimal = minimal_raw if isinstance(minimal_raw, bool) else None
+
+        def _strlist(v) -> List[str]:
+            if isinstance(v, list):
+                return [_clip(str(x), 400) for x in v if str(x).strip()][:8]
+            return [_clip(str(v), 400)] if str(v or "").strip() else []
+
+        findings = _strlist(obj.get("findings"))
+        missing = _strlist(obj.get("missing"))
+        summary = _clip(str(obj.get("summary") or ""), 800)
+        cited, bad = verify_citations(
+            self.reader,
+            parse_citations(" ".join([summary] + findings + missing
+                                     + [str(c) for c in (obj.get("citations") or [])])))
+        return {
+            "ok": True,
+            "verdict": verdict,
+            "minimal": minimal,
+            "summary": summary,
+            "findings": findings[:6],
+            "missing": missing[:6],
+            "citations_ok": [c["ref"] for c in cited],
+            "citations_bad": bad,
+            "citation_snippets": {c["ref"]: c["snippet"] for c in cited},
+        }
+
+    @staticmethod
+    def _local_review_ok(check: Dict) -> bool:
+        """本地改动是否拿到「现象已消失」的强证据（复现红→绿 / 页面 gone / 基线红项转绿）。"""
+        check = check or {}
+        if not check:
+            return False
+        page = (check.get("page_after") or {}).get("verdict")
+        if page == "same" or check.get("page_still_wrong"):
+            return False
+        if check.get("repro_flipped"):
+            return True
+        if page == "gone":
+            return True
+        return str(check.get("conclusion") or "") == CONCLUSION_VERIFIED
+
+    def _local_review_payload(self, conclusion: str) -> Dict:
+        files = list(self._local.get("files") or [])
+        return {
+            "detected": True,
+            "files": files,
+            "diff": str(self._local.get("diff") or ""),
+            "truncated": bool(self._local.get("truncated")),
+            "check": dict(self.local_check or {}),
+            "verdict": {k: v for k, v in (self.review or {}).items() if k != "ok"},
+            "outcome": conclusion,
+        }
+
+    def _local_tool_check(self, sandbox: Sandbox, commands: List[Dict], rnd: int) -> str:
+        """把工作区里的本地改动当作补丁，在沙箱里真跑一遍全套验证并回喂真实结果。"""
+        if not self._review_mode:
+            return ("[错误] 当前工作区没有检测到未提交改动（或未启用本地改动审阅），"
+                    "不需要调用 local_change_check。")
+        self._stage("把本地改动套进沙箱：跑验收命令 + 复现用例 + 页面复验…",
+                    stage="本地改动", status="start")
+        self._set_local_state(sandbox, "work")
+        page: Dict = {}
+        try:
+            checks, notes = self._run_commands(sandbox, commands, label="本地改动")
+            pre_ok = (not checks) or all(c.get("ok") for c in checks.values())
+            if (self.page_after_hook is not None and self._shots < self.shot_max
+                    and pre_ok):
+                self._shots += 1
+                self._stage("在沙箱里起 dev server，看本地改动后的页面…", stage="页面复验")
+                try:
+                    page = self.page_after_hook(
+                        sandbox, int(max(0, self._deadline.left()))) or {}
+                except Exception as e:
+                    page = {"status": "failed", "reason": f"页面复验异常：{e}"}
+                self.page_after = page
+                self._stage(f"页面复验：{page.get('status')} / 判读 {page.get('verdict') or '无'}",
+                            status="done" if page.get("verdict") == "gone" else "warn",
+                            stage="页面复验")
+        finally:
+            self._set_local_state(sandbox, "base")
+        base_pass = {k: bool(v.get("ok")) for k, v in (self._baseline_cmds or {}).items()}
+        if REPRO_CHECK_NAME in checks:
+            base_pass[REPRO_CHECK_NAME] = False
+        record: Dict = {
+            "round": rnd, "checks": checks, "notes": notes, "verification": {},
+            "page_after": page, "conclusion": CONCLUSION_UNVERIFIED,
+            "repro_flipped": False, "repro_green": False, "verified_via": "",
+        }
+        if checks:
+            passed = {k: bool(v["ok"]) for k, v in checks.items()}
+            verdict = compare_with_baseline(base_pass, passed)
+            repro_flipped = REPRO_CHECK_NAME in verdict.get("fixed", [])
+            has_baseline_fail = any(not v for v in base_pass.values())
+            concl = conclusion_of(verdict, has_baseline_fail, repro_flipped)
+            record.update({
+                "verification": verdict, "conclusion": concl,
+                "repro_flipped": repro_flipped,
+                "repro_green": bool(passed.get(REPRO_CHECK_NAME)),
+                "verified_via": self._via_of(bool(passed.get(REPRO_CHECK_NAME)), True),
+            })
+            if page.get("verdict") == "same" and concl in (CONCLUSION_VERIFIED,
+                                                           CONCLUSION_GREEN):
+                record["conclusion"] = CONCLUSION_PERSISTS
+                record["page_still_wrong"] = True
+            elif concl == CONCLUSION_VERIFIED and not verdict["all_green"]:
+                record["baseline_still_red"] = [n for n, ok in passed.items() if not ok]
+        elif page.get("verdict") == "gone":
+            record["conclusion"] = CONCLUSION_VERIFIED
+        self.local_check = record
+
+        lines = ["以下是把**工作区里未提交的改动**当作补丁套进沙箱后真实跑出来的结果"
+                 "（基线 = 这些文件回退到 HEAD 的版本）。"]
+        for note in notes:
+            lines.append(f"（提醒）{note}")
+        if not checks:
+            lines.append("⚠ 这个仓库没有可跑的验收命令，本地改动**没有命令级验证**。")
+        for name, item in checks.items():
+            mark = "✓ 通过" if item["ok"] else "✗ 失败"
+            lines.append(f"### {name} `{item.get('cmd', '')}` → {mark}"
+                         f"（{item.get('seconds', 0)}s）")
+            if not item["ok"]:
+                lines.append("```\n" + _clip(item.get("output", ""), 3000) + "\n```")
+        verdict = record.get("verification") or {}
+        if verdict:
+            if verdict.get("fixed"):
+                lines.append("相比基线转绿：" + ", ".join(verdict["fixed"]))
+            if verdict.get("regressions"):
+                lines.append("⚠ 相比基线新弄坏了：" + ", ".join(verdict["regressions"]))
+            if verdict.get("still_failing"):
+                lines.append("仍然失败：" + ", ".join(verdict["still_failing"]))
+        if REPRO_CHECK_NAME in checks:
+            if record.get("repro_green"):
+                lines.append(f"✅ 复现用例 {self.repro.get('path')} 在套上本地改动后转绿。")
+            else:
+                lines.append(f"⚠ 复现用例 {self.repro.get('path')} 仍然是红的："
+                             "本地改动没有解决工单现象。")
+        if page:
+            v = str(page.get("verdict") or "")
+            if v == "gone":
+                lines.append("✅ 沙箱页面复验：套上本地改动后工单描述的现象已消失。")
+            elif v == "same":
+                lines.append("⚠ 沙箱页面复验：套上本地改动后工单描述的现象仍然存在。")
+            elif page.get("status") in ("unusable", "failed", "skipped"):
+                lines.append(f"（页面复验没做成：{page.get('status')} — "
+                             f"{page.get('reason') or '原因未记'}）")
+        lines.append("本地改动 diff：\n```diff\n"
+                     + _clip(str(self._local.get("diff") or ""), 3000) + "\n```")
+        lines.append('请据此给出审阅结论（整条回复只有一个 JSON）：'
+                     '{"action":"review","verdict":"correct|partial|wrong",'
+                     '"minimal":true|false,"summary":"…","findings":[…],'
+                     '"missing":[…],"citations":["路径:行号"]}；'
+                     "若判定不充分/不正确，接着交一份基于当前工作区原文的 SEARCH/REPLACE 增量补丁。")
         return "\n".join(lines)
 
     def _repro_seed(self) -> str:
@@ -1144,13 +1503,26 @@ class FixAgent:
                 result = "[错误] check_run 需要 cmd，例如 {\"cmd\": \"npx vitest run src/foo.spec.ts\"}"
             else:
                 self._stage(f"沙箱执行：{cmd[:80]}")
-                r = sandbox.run(cmd, name=want or "check", cwd_rel=str(args.get("cwd") or ""),
-                                timeout=self.command_timeout)
+                # 本地改动审阅时沙箱默认在 HEAD 基线；模型要试「套上本地改动」的效果可带
+                # with_local_change=true，跑完再切回基线。
+                with_local = (self._review_mode and bool(
+                    args.get("with_local_change") or args.get("with_local")))
+                if with_local:
+                    self._set_local_state(sandbox, "work")
+                try:
+                    r = sandbox.run(cmd, name=want or "check",
+                                    cwd_rel=str(args.get("cwd") or ""),
+                                    timeout=self.command_timeout)
+                finally:
+                    if with_local:
+                        self._set_local_state(sandbox, "base")
                 if r.denied:
                     result = f"[拒绝] {r.note}"
                 else:
                     result = (f"$ {cmd}\n返回码 {r.returncode}"
                               f"（{r.seconds}s）\n" + _clip(r.output, 4000))
+        elif name in ("local_change_check", "local_change_verify", "review_local_change"):
+            result = self._local_tool_check(sandbox, commands, rnd)
         elif name in ("api_probe", "probe_api", "api_get"):
             result = self._api_probe(str(args.get("url") or args.get("path") or ""))
         elif name in ("repro_add", "repro_write", "add_repro"):
@@ -1164,6 +1536,8 @@ class FixAgent:
         else:
             known = ("repo_list / repo_read / repo_grep / repro_add / check_run / "
                      "patch_try（直接输出 SEARCH/REPLACE 块）/ give_up")
+            if self._review_mode:
+                known += " / local_change_check"
             if self.page_look_fn is not None:
                 known += " / browser_look"
             result = "[错误] 未知工具 " + repr(name) + "。可用：" + known
@@ -1386,11 +1760,16 @@ class FixAgent:
         self._stage(f"在沙箱里打开页面看现场：{(path or '(默认路由)')[:60]}"
                     + ("（先落上一份补丁再看）" if with_patch else ""),
                     stage="看页面", status="start")
+        if self._review_mode:
+            self._set_local_state(sandbox, "work")
         try:
             shot = self.page_look_fn(sandbox, path, actions=actions,
                                      with_patch_blocks=blocks) or {}
         except Exception as e:
             return f"[错误] 看页面异常：{type(e).__name__}: {e}", []
+        finally:
+            if self._review_mode:
+                self._set_local_state(sandbox, "base")
         status = str(shot.get("status") or "")
         lines = [f"页面状态：{status or '未知'}",
                  f"最终 URL：{shot.get('final_url') or shot.get('server_url') or '-'}"]
@@ -1442,6 +1821,18 @@ class FixAgent:
     # --------------------------------------------------------------- 补丁尝试
     def _try_patch(self, text: str, blocks: List, sandbox: Sandbox,
                    commands: List[Dict], baseline: Dict, rnd: int) -> Dict:
+        """本地改动审阅时，增量补丁的 SEARCH 基于**当前工作区内容**（模型读到的那份），
+        所以构建/验证期间让沙箱处于 work 状态，结束（含早退）一律切回 base 基线。"""
+        if not self._review_mode:
+            return self._try_patch_body(text, blocks, sandbox, commands, baseline, rnd)
+        self._set_local_state(sandbox, "work")
+        try:
+            return self._try_patch_body(text, blocks, sandbox, commands, baseline, rnd)
+        finally:
+            self._set_local_state(sandbox, "base")
+
+    def _try_patch_body(self, text: str, blocks: List, sandbox: Sandbox,
+                        commands: List[Dict], baseline: Dict, rnd: int) -> Dict:
         attempt: Dict = {
             "round": rnd,
             "patch_text": text,
@@ -1770,6 +2161,15 @@ def _auto_summary(conclusion: str, attempts: int) -> str:
     if conclusion == CONCLUSION_CANCELLED:
         return (f"人工发起了停止，修复循环在轮次边界收口（此前提交 {attempts} 次补丁）。"
                 "已跑过的真实报错与尝试都保留在「修复轨迹」里，重跑会带上它们继续。")
+    if conclusion == CONCLUSION_LOCAL_VERIFIED:
+        return ("你本地的未提交改动已通过沙箱验证：在去掉本地改动的基线上复现/命令转绿，"
+                "套上本地改动后验证成立，模型判断它解决了该缺陷。无需采纳新补丁。")
+    if conclusion == CONCLUSION_LOCAL_UNVERIFIED:
+        return ("你本地的未提交改动已审阅，但沙箱里没有拿到「现象已消失」的强证据"
+                "（复现用例红→绿 / 页面判读 gone），结论未验证，请人工确认。")
+    if conclusion == CONCLUSION_LOCAL_INSUFFICIENT:
+        return ("你本地的未提交改动被判定不充分/不正确，且模型没有交出可应用的增量补丁；"
+                "请按审阅结论里的遗漏点修改后再重跑。")
     return "模型未能给出可用的补丁（工单信息不足，或根因不在前端仓库）。"
 
 

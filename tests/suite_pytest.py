@@ -45,6 +45,7 @@ PIPELINE = [
     "check_artifact_diff.py",
     "check_patch_fallback.py",
     "check_defect_architecture.py",
+    "check_local_change_review.py",  # 工作区已有本地改动：审阅/验证，而不是当基线认输
     "check_kb_patterns.py",
     "check_changelog.py",
     "check_pure_js.py",           # 前端纯函数直调（步骤条推导 + Markdown 渲染），需要 node

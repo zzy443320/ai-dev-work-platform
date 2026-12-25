@@ -13,10 +13,20 @@ from datetime import datetime
 from typing import Callable, Dict, List, Optional
 
 from .. import event_log
-from .contracts import STAGE_EVIDENCE, STAGE_JUDGE, STAGE_LOCATE, STAGE_REPAIR
+from .contracts import (
+    FailureKind,
+    STAGE_EVIDENCE,
+    STAGE_JUDGE,
+    STAGE_LOCATE,
+    STAGE_REPAIR,
+)
 from .evidence import build_oracle, collect_evidence, judge_outcome
+from .local_changes import detect as detect_local_changes
 from .locate import LocateService
 from .patch import PatchService
+
+_LOCAL_KINDS = (FailureKind.LOCAL_FIX_VERIFIED, FailureKind.LOCAL_FIX_UNVERIFIED,
+                FailureKind.LOCAL_FIX_INSUFFICIENT)
 
 
 def _emit(emit, evt: Dict) -> None:
@@ -79,11 +89,45 @@ class DefectWorkflow:
         return verify, page
 
     def _repair(self, defect: Dict, did: str, locate, analysis: Dict, page: Dict,
-                verify: Dict, oracle, emit, should_cancel) -> Dict:
+                verify: Dict, oracle, emit, should_cancel,
+                local_change: Optional[Dict] = None) -> Dict:
         return self.p._run_agent(
             defect, analysis, page, did, emit, verify,
             should_cancel=should_cancel, locate=locate, oracle=oracle,
+            local_change=local_change,
         )
+
+    @staticmethod
+    def _local_gate(agent: Dict, outcome) -> Dict:
+        """本地改动审阅的闸门：用它在沙箱里真跑过的结果（命令 + 页面复验），不伪造「未校验」。"""
+        lr = agent.get("local_review") or {}
+        lc = lr.get("check") or {}
+        checks = []
+        for name, item in (lc.get("checks") or {}).items():
+            checks.append({
+                "name": name, "cmd": item.get("cmd", ""), "kind": "command",
+                "returncode": item.get("returncode", -1), "ok": bool(item.get("ok")),
+                "skipped": False, "seconds": item.get("seconds", 0),
+                "output_tail": (item.get("output") or "")[-3000:],
+            })
+        page = lc.get("page_after") or {}
+        if page:
+            checks.append({
+                "name": "local-page-reverify",
+                "cmd": "沙箱页面复验（套上本地改动后）", "kind": "page",
+                "returncode": 0 if page.get("verdict") == "gone" else 1,
+                "ok": page.get("verdict") == "gone", "skipped": False, "seconds": 0,
+                "output_tail": str(page.get("evidence") or page.get("reason") or "")[:3000],
+            })
+        verified = outcome.kind == FailureKind.LOCAL_FIX_VERIFIED
+        return {
+            "level": "sandbox",
+            "ok": verified,
+            "checks": checks,
+            "notes": [outcome.summary] + list(agent.get("notes") or []),
+            "failed_checks": [] if verified else ["local-change-review"],
+            "verification": lc.get("verification") or {},
+        }
 
     def _choose_patch_text(self, analysis: Dict, agent: Dict) -> tuple:
         """修复循环优先；它没产出任何补丁时，定位阶段的一次成型候选作为兼容兜底。
@@ -146,13 +190,27 @@ class DefectWorkflow:
             analysis["category"] = {"ui": "UI", "api": "接口", "logic": "逻辑"}.get(
                 oracle.kind, "其他")
 
+        # 工作区里已有用户自己改的代码：当作「待审本地改动」交给修复循环验证，
+        # 而不是让它默认算进基线（否则模型会以为仓库已经修好、无补丁可出）。
+        local_change: Dict = {}
+        try:
+            local_change = detect_local_changes(getattr(self.p, "repo_path", "") or "")
+        except Exception:
+            local_change = {}
+        if local_change.get("files"):
+            names = "、".join(str(f.get("path")) for f in local_change["files"])
+            _emit(emit, {"type": "stage", "stage": "locate", "status": "done",
+                         "defect": did,
+                         "detail": f"检测到工作区 {len(local_change['files'])} 个未提交改动"
+                                   f"（将作为本地改动审阅）：{names}"})
+
         verify, page = self._page_evidence(
             defect, did, skip_verify, on_delta, emit)
         stages.append(STAGE_EVIDENCE)
 
         stages.append(STAGE_REPAIR)
         agent = self._repair(defect, did, locate, analysis, page, verify,
-                             oracle, emit, should_cancel)
+                             oracle, emit, should_cancel, local_change=local_change)
 
         # 定位阶段（produce_patch=False）没让模型写根因时，用修复循环的真实结论回填
         if not str(analysis.get("root_cause") or "").strip():
@@ -184,6 +242,14 @@ class DefectWorkflow:
                                    f"{', '.join(patch.get('files') or [])}"})
             if gate is None:
                 gate = self.p._gate_of(agent, patch)
+        elif outcome.kind in _LOCAL_KINDS:
+            # 本地改动审阅不是「补丁构建失败」：没有可采纳的 diff，但沙箱里有真跑过的证据
+            gate = self._local_gate(agent, outcome)
+            _emit(emit, {"type": "stage", "stage": "patch",
+                         "status": "done" if outcome.kind == FailureKind.LOCAL_FIX_VERIFIED
+                         else "warn",
+                         "defect": did,
+                         "detail": f"本地改动审阅结论：{outcome.kind}"})
         else:
             reason = outcome.summary or "；".join((patch.get("errors") or [])[:2]) \
                 or "补丁未构建成功"
@@ -219,6 +285,11 @@ class DefectWorkflow:
                 "candidate_files": len(locate.candidate_files),
             },
             "legacy_fallback": bool(fallback_used),
+            "local_change": {
+                "files": [f.get("path") for f in (local_change.get("files") or [])],
+                "reviewed": bool(agent.get("local_review")),
+                "outcome": (agent.get("local_review") or {}).get("outcome", ""),
+            } if local_change else {},
             "agent": {
                 "enabled": bool(agent.get("enabled")),
                 "conclusion": agent.get("conclusion") or "",

@@ -1457,6 +1457,8 @@ button { font-family: inherit; }
 .st-pending { background: var(--primary-soft); color: var(--primary); }
 .st-gate_failed { background: var(--warn-soft); color: var(--warn); }
 .st-invalid { background: var(--primary-soft); color: var(--primary-2); border: 1px solid var(--primary-2); }
+.st-local_fix { background: var(--success-soft); color: var(--success); }
+.pcard.pc-local_fix { border-left-color: var(--success); }
 .st-apply_failed { background: var(--danger-soft); color: var(--danger); }
 .st-applied { background: var(--success-soft); color: var(--success); }
 .st-rejected { background: var(--border); color: var(--muted); }

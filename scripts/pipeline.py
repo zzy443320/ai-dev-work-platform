@@ -17,6 +17,7 @@ from . import usage
 from .ai_model import AIModel
 from .analyzer import DefectAnalyzer
 from .artifact import ArtifactStore
+from .defect.contracts import FailureKind
 from .defect.workflow import DefectWorkflow
 from .fix_agent import FixAgent
 from .fixer import CodeFixer
@@ -27,6 +28,7 @@ from .ones_fetcher import OnesClient
 from .proposal import (
     STATUS_APPLIED,
     STATUS_APPLY_FAILED,
+    STATUS_LOCAL_FIX,
     STATUS_REJECTED,
     ProposalStore,
 )
@@ -483,6 +485,15 @@ class AIDefectFixerPipeline:
         defect["_enriched"] = True
         return defect
 
+    @staticmethod
+    def _proposal_status(agent: Dict, outcome) -> Optional[str]:
+        """本地改动审阅没有待采纳补丁：状态单独标成 local_fix，不混进 invalid。"""
+        kind = str(getattr(outcome, "kind", "") or (agent.get("local_review") or {}).get("outcome") or "")
+        if kind in (FailureKind.LOCAL_FIX_VERIFIED, FailureKind.LOCAL_FIX_UNVERIFIED,
+                    FailureKind.LOCAL_FIX_INSUFFICIENT):
+            return STATUS_LOCAL_FIX
+        return None
+
     # --------------------------------------------------------- single defect
     def _process_one(self, defect: Dict, skip_verify: bool = False,
                      emit=None, should_cancel=None) -> Dict:
@@ -534,6 +545,7 @@ class AIDefectFixerPipeline:
         proposal = self.proposals.create(
             defect=defect, analysis=analysis, patch=patch, gate=gate,
             verify=verify, agent=agent, extra=extra or None,
+            status=self._proposal_status(agent, outcome),
         )
         proposal["preflight"] = self.preflight
         kb_path = self.kb.record(defect, analysis, proposal)
@@ -738,7 +750,8 @@ class AIDefectFixerPipeline:
     # ------------------------------------------------------- agentic 修复循环
     def _run_agent(self, defect: Dict, analysis: Dict, page: Dict, did: str,
                    emit, verify: Optional[Dict] = None,
-                   should_cancel=None, locate=None, oracle=None) -> Dict:
+                   should_cancel=None, locate=None, oracle=None,
+                   local_change: Optional[Dict] = None) -> Dict:
         """跑一次修复循环。任何意外都退回到可解释的 error 结论，而不是让整条流水线红。"""
         if not self.agent_enabled or str(self.ai.mode) == "mock":
             return {"enabled": False, "conclusion": "agent_disabled",
@@ -798,6 +811,7 @@ class AIDefectFixerPipeline:
                     "rework": rework,
                     "oracle": oracle_dict,
                     "locate_windows": locate_windows,
+                    "local_change": dict(local_change or {}),
                     "description": defect.get("description") or defect.get("desc") or ""})
         except Exception as e:
             print(f"  [agent] 异常，结束本次修复循环: {e}")
@@ -1187,6 +1201,9 @@ class AIDefectFixerPipeline:
             return {"ok": False, "error": f"提案不存在: {proposal_id}"}
         if proposal["status"] == STATUS_APPLIED:
             return {"ok": False, "error": "该提案已采纳，避免重复提交"}
+        if proposal["status"] == STATUS_LOCAL_FIX:
+            return {"ok": False, "status": proposal["status"],
+                    "error": "这是对工作区已有改动的审阅结论，没有需要采纳的补丁"}
         if self.fixer is None:
             return {"ok": False, "error": "未配置可用仓库路径，无法应用任何提案"}
 

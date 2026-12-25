@@ -14,6 +14,7 @@ from .textutil import slug
 STATUS_PENDING = "pending"
 STATUS_GATE_FAILED = "gate_failed"
 STATUS_INVALID = "invalid"        # patch could not be constructed at all
+STATUS_LOCAL_FIX = "local_fix"    # 审阅工作区里已有改动：没有待采纳补丁，只出结论
 STATUS_APPLIED = "applied"
 STATUS_APPLY_FAILED = "apply_failed"
 STATUS_REJECTED = "rejected"
@@ -57,12 +58,13 @@ class ProposalStore(JsonRecordStore):
     # ---------- write ----------
     def create(self, defect: Dict, analysis: Dict, patch: Dict, gate: Dict,
                verify: Optional[Dict] = None, agent: Optional[Dict] = None,
-               extra: Optional[Dict] = None) -> Dict:
+               extra: Optional[Dict] = None, status: Optional[str] = None) -> Dict:
         now = datetime.now().isoformat(timespec="seconds")
-        if patch.get("ok"):
-            status = STATUS_PENDING if gate.get("ok", True) else STATUS_GATE_FAILED
-        else:
-            status = STATUS_INVALID
+        if not status:
+            if patch.get("ok"):
+                status = STATUS_PENDING if gate.get("ok", True) else STATUS_GATE_FAILED
+            else:
+                status = STATUS_INVALID
         pid = f"{_slug(defect.get('id') or 'DEFECT')}-{datetime.now():%Y%m%d-%H%M%S}"
         proposal = {
             "id": pid,
@@ -148,4 +150,9 @@ class ProposalStore(JsonRecordStore):
             "agent_verified": bool(agent.get("conclusion")
                                    in ("verified", "checks_pass")),
             "sandbox_available": bool((agent.get("sandbox") or {}).get("available")),
+            "outcome_kind": (p.get("outcome") or {}).get("kind", ""),
+            "outcome_summary": (p.get("outcome") or {}).get("summary", ""),
+            "local_files": [f.get("path") for f in
+                            ((agent.get("local_review") or {}).get("files") or [])
+                            if isinstance(f, dict) and f.get("path")],
         }

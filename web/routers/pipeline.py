@@ -80,6 +80,10 @@ def _summarize_results(pipeline, results: list) -> list:
             "status": prop.get("status"),
             "root_cause": (r["analysis"] or {}).get("root_cause", "")[:200],
             "files": patch.get("files", []),
+            # 本地改动审阅没有补丁 diff，改动的文件在 agent.local_review.files 里
+            "local_files": [f.get("path") for f in (
+                (((prop.get("agent") or {}).get("local_review") or {}).get("files") or []))
+                if isinstance(f, dict) and f.get("path")],
             "gate_level": (prop.get("gate") or {}).get("level"),
             "gate_ok": (prop.get("gate") or {}).get("ok"),
             # agentic 修复循环的结论：运行结果表里就要能看出「沙箱真跑过」还是「没跑过」

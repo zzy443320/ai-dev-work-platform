@@ -7,13 +7,14 @@ export const STATUS_TEXT = {
   pending: '待审批',
   gate_failed: '闸门未通过',
   invalid: '无法生成补丁',
+  local_fix: '本地改动已审阅',
   applied: '已采纳',
   apply_failed: '采纳失败',
   rejected: '已拒绝',
 }
 
 /** 状态权重：只作为时间完全相同时的稳定兜底，不参与主排序 */
-export const STATUS_ORDER = ['pending', 'gate_failed', 'invalid', 'apply_failed', 'applied', 'rejected']
+export const STATUS_ORDER = ['pending', 'gate_failed', 'invalid', 'local_fix', 'apply_failed', 'applied', 'rejected']
 
 export const GATE_TEXT = {
   explicit: '显式命令',
@@ -35,6 +36,9 @@ export const AGENT_TEXT = {
   backend_issue: '判定为后端 / 接口问题（有证据）',
   backend_issue_unverified: '判为后端问题，但证据不足需人工核实',
   adapted_pending_backend: '前端已兼容，等上游契约修正',
+  local_fix_verified: '本地改动已验证有效（无需新补丁）',
+  local_fix_unverified: '本地改动已审阅，但证据不足',
+  local_fix_insufficient: '本地改动不充分/不正确，待按建议修改',
   not_converged: '未收敛，已认输转人工',
   budget_exhausted: '轮次/时间预算用尽，未跑绿',
   no_patch: '模型未给出可用补丁',
@@ -53,6 +57,9 @@ export const AGENT_TONE = {
   backend_issue: 'mid',
   backend_issue_unverified: 'bad',
   adapted_pending_backend: 'good',
+  local_fix_verified: 'good',
+  local_fix_unverified: 'mid',
+  local_fix_insufficient: 'bad',
   not_converged: 'bad',
   budget_exhausted: 'bad',
   no_patch: 'bad',
@@ -74,6 +81,13 @@ export const PAGE_STATUS_TEXT = {
   unusable: '沙箱页面没能正常渲染，复验不成立',
   failed: '复验过程出错',
   error: '复验过程出错',
+}
+
+/** 本地改动审阅：模型给出的判定 */
+export const LOCAL_VERDICT_TEXT = {
+  correct: '判定正确（解决了该缺陷）',
+  partial: '不充分 / 只解决了一部分',
+  wrong: '判定不正确',
 }
 
 export function agentLabel(c) {

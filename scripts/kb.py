@@ -339,6 +339,7 @@ def _agent_block(proposal: Dict) -> str:
     page = agent.get("page_after") or {}
     lines = [
         f"- 循环结论: {agent.get('conclusion') or '—'}",
+        f"- 本地改动审阅: {(agent.get('local_review') or {}).get('outcome') or '未检测到'}",
         f"- 证据来源: {agent.get('verified_via') or '—'}",
         f"- 轮次 / 补丁尝试: {agent.get('rounds', 0)} / {len(agent.get('attempts') or [])}",
         f"- 复现用例: {repro.get('path') or '—'}"

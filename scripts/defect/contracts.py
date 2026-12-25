@@ -25,6 +25,10 @@ class FailureKind:
     ADAPTED_PENDING_BACKEND = "adapted_pending_backend"
     BACKEND_ISSUE = "backend_issue"
     BACKEND_ISSUE_UNVERIFIED = "backend_issue_unverified"
+    # 工作区已有用户自己的未提交改动：审阅它，而不是另出补丁
+    LOCAL_FIX_VERIFIED = "local_fix_verified"
+    LOCAL_FIX_UNVERIFIED = "local_fix_unverified"
+    LOCAL_FIX_INSUFFICIENT = "local_fix_insufficient"
     SANDBOX_UNAVAILABLE = "sandbox_unavailable"
     MODEL_UNAVAILABLE = "model_unavailable"
     CANCELLED = "cancelled"

@@ -37,6 +37,11 @@ const STATUS_TAG_TYPE = {
 }
 const statusType = computed(() => {
   const s = props.p.status === 'proposed' ? 'pending' : (props.p.status || 'pending')
+  if (s === 'local_fix') {
+    const c = props.p.agent_conclusion
+    return c === 'local_fix_verified' ? 'success'
+      : (c === 'local_fix_insufficient' ? 'danger' : 'warning')
+  }
   return STATUS_TAG_TYPE[s] || 'info'
 })
 const gateType = computed(() => {
@@ -87,7 +92,7 @@ const agentTitle = computed(() => {
       <span class="pcard-time">{{ timeText }}</span>
     </div>
     <div class="pcard-title">{{ title }}</div>
-    <div class="pcard-meta"><span>{{ p.category || '—' }}</span><span>{{ p.priority || '—' }}</span><span>AI {{ p.ai_mode || '—' }}</span><span>{{ files.length }} 个文件</span><span class="dstat add">+{{ p.added || 0 }}</span><span class="dstat del">−{{ p.removed || 0 }}</span><span v-if="p.locate_empty" class="cnt warn">⚠ 未定位到文件</span><span v-if="errCount" class="cnt bad">{{ errCount }} 补丁错误</span><span v-if="warnCount" class="cnt warn">{{ warnCount }} 告警</span><span v-if="gateFailed.length" class="cnt bad">闸门失败: {{ gateFailed.join(', ') }}</span><span v-if="p.sha" class="sha">{{ String(p.sha).slice(0, 8) }}</span></div>
+    <div class="pcard-meta"><span>{{ p.category || '—' }}</span><span>{{ p.priority || '—' }}</span><span>AI {{ p.ai_mode || '—' }}</span><span v-if="p.status === 'local_fix' && (p.local_files || []).length">本地改动 {{ p.local_files.length }} 个文件</span><span v-else>{{ files.length }} 个文件</span><span v-if="p.status !== 'local_fix'" class="dstat add">+{{ p.added || 0 }}</span><span v-if="p.status !== 'local_fix'" class="dstat del">−{{ p.removed || 0 }}</span><span v-if="p.locate_empty" class="cnt warn">⚠ 未定位到文件</span><span v-if="errCount && p.status !== 'local_fix'" class="cnt bad">{{ errCount }} 补丁错误</span><span v-if="warnCount" class="cnt warn">{{ warnCount }} 告警</span><span v-if="gateFailed.length" class="cnt bad">闸门失败: {{ gateFailed.join(', ') }}</span><span v-if="p.sha" class="sha">{{ String(p.sha).slice(0, 8) }}</span></div>
     <div class="pcard-root" v-if="p.root_cause">{{ p.root_cause }}</div>
   </el-card>
 </template>

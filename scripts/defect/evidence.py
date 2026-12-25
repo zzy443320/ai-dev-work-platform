@@ -129,6 +129,31 @@ def collect_evidence(agent: Optional[Dict], gate: Optional[Dict] = None,
             source="agent" if best else "gate",
         ))
 
+    # 本地改动审阅：把「本地改动当作补丁」在沙箱里真跑的结果也归一成证据项
+    lr = agent.get("local_review") or {}
+    lc = (lr.get("check") or {}) if isinstance(lr, dict) else {}
+    for name, item in (lc.get("checks") or {}).items():
+        if not isinstance(item, dict):
+            continue
+        items.append(EvidenceItem(
+            kind="local_change_command",
+            name=f"本地改动·{name}",
+            ok=bool(item.get("ok")),
+            detail=str(item.get("cmd") or item.get("output") or "")[:300],
+            source="local_change",
+        ))
+    lpage = lc.get("page_after") or {}
+    if isinstance(lpage, dict) and lpage:
+        lv = str(lpage.get("verdict") or "")
+        items.append(EvidenceItem(
+            kind="page",
+            name="本地改动页面复验",
+            ok=(lv == "gone") if lv else None,
+            detail=f"{lpage.get('status') or ''} / {lv or '未判读'}："
+                   + str(lpage.get("reason") or lpage.get("evidence") or "")[:240],
+            source="local_change",
+        ))
+
     repro = agent.get("repro") or {}
     if isinstance(repro, dict) and repro.get("status") in ("red", "green", "blocked"):
         items.append(EvidenceItem(
@@ -279,7 +304,28 @@ def judge_outcome(defect: Dict, analysis: Optional[Dict], agent: Optional[Dict],
     detail_full = detail
     summary = ""
 
-    if agent_conclusion in (FailureKind.BACKEND_ISSUE, FailureKind.BACKEND_ISSUE_UNVERIFIED):
+    if agent_conclusion in (FailureKind.LOCAL_FIX_VERIFIED, FailureKind.LOCAL_FIX_UNVERIFIED,
+                            FailureKind.LOCAL_FIX_INSUFFICIENT):
+        kind = agent_conclusion
+        stage = STAGE_REPAIR
+        needs_human = kind != FailureKind.LOCAL_FIX_VERIFIED
+        summary = {
+            FailureKind.LOCAL_FIX_VERIFIED:
+                "本地的未提交改动已审阅通过：沙箱验证成立（复现用例/页面证据），"
+                "模型判断它解决了该缺陷，无需采纳新补丁。",
+            FailureKind.LOCAL_FIX_UNVERIFIED:
+                "本地的未提交改动已审阅，但沙箱里没有拿到「现象已消失」的强证据"
+                "（复现用例红→绿 / 页面判读 gone），结论未验证，请人工确认。",
+            FailureKind.LOCAL_FIX_INSUFFICIENT:
+                "本地的未提交改动被判定不充分/不正确，且模型没有交出可应用的增量补丁；"
+                "请按审阅结论里的遗漏点修改后再重跑。",
+        }[kind]
+        rv = agent.get("local_review") or {}
+        review_summary = str((rv.get("verdict") or {}).get("summary") or "").strip()
+        if review_summary:
+            summary += f" 审阅结论：{_clip(review_summary, 200)}"
+        errors = [summary]
+    elif agent_conclusion in (FailureKind.BACKEND_ISSUE, FailureKind.BACKEND_ISSUE_UNVERIFIED):
         kind = agent_conclusion
         v = agent.get("verdict") or {}
         summary = (
