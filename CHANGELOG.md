@@ -774,3 +774,10 @@
 - 做法：空态清单栏原先写成 `class="uw-rail empty"`，撞上了 style.css 里给整页空态用的全局工具类 `.empty { grid-column: 1 / -1; padding: 36px }` —— 它把右栏撵到第二行并撑满整行。改成模块自己的类名 `uw-rail-empty`（详情条的 `uw-det empty` 同理改 `uw-det-empty`，顺带摆脱了 36px 内边距与虚线框）；uiwalk.css 空态段补了「本模块不用全局 .empty」的注记。用例补两断言：空态两栏并排、合起来铺满任务带宽度。
 - 文件：frontend/src/views/UiwalkPane.vue、frontend/src/styles/uiwalk.css、tests/check_vue_uiwalk_ui.py
 - 影响：纯前端样式，已 `npm run build`，刷新即可。回归：check_vue_uiwalk_ui 全部通过。
+
+## 2026-12-26 14:50 · 改进 · UI 走查：识别线上环境 500/502 与登录墙，不再拿错误页做比对
+
+- 内容：线上地址返回 Whitelabel Error Page（HTTP 500）、接口 502 或跳登录页时，任务带下方直接给出醒目告警，写明主文档 / 接口状态码、最终地址与登录态原因，并声明「不是走查结论」；不再把错误页截图当成线上画面去比出几条「无法判断」。
+- 做法：`scripts/uiwalk.py` 新增 `_diagnose_online`（按主文档状态码、错误页文案、登录跳转、>=400 接口响应汇出可执行的诊断），采证阶段拦截错误页并跳过样式 / 交互比对；`_safe_blank` 兼容 SPA 跳登录导致的 evaluate 上下文销毁竞态；报告 `online.http_errors` 留存失败接口。前端 `UiwalkPane.vue` 新增 `#uiwalk-alert` 告警条，`uiwalk.css` 配套样式。`check_uiwalk` 补 4 项诊断断言，`check_vue_uiwalk_ui` 补告警条断言。
+- 文件：scripts/uiwalk.py、frontend/src/views/UiwalkPane.vue、frontend/src/styles/uiwalk.css、tests/check_uiwalk.py、tests/check_vue_uiwalk_ui.py
+- 影响：后端重启、前端已 `npm run build` 后刷新即生效。回归：check_uiwalk、check_vue_uiwalk_ui 全部通过；用 `https://test-t-develop-oracle.cloudpivot.cn/admin/#/agent-design/eval-dataset` 实跑确认能明确报出目标环境的 HTTP 500 / 502。

@@ -365,6 +365,18 @@ def main() -> int:
                   str(page.evaluate("document.documentElement.scrollWidth")))
             page.set_viewport_size({"width": 1440, "height": 900})
 
+            print("\n线上打不开的醒目告警")
+            last = srv.root / "artifacts" / "uiwalk" / "last.json"
+            broken = json.loads(last.read_text(encoding="utf-8"))
+            broken["error"] = "线上环境打不开，本次未做样式/交互判定：HTTP 500 错误页"
+            last.write_text(json.dumps(broken, ensure_ascii=False), encoding="utf-8")
+            page.reload(wait_until="networkidle")
+            page.wait_for_selector("#tabs .el-tabs__item", state="attached")
+            page.evaluate("() => window.switchTab('uiwalk')")
+            page.wait_for_selector("#uiwalk-alert")
+            check("任务带下方醒目展示错误原因（不埋在对比卡底部）",
+                  "HTTP 500 错误页" in page.locator("#uiwalk-alert").inner_text())
+
             check("无 pageerror", not page_errors, str(page_errors[:2]))
             browser.close()
     print(f"\n{'全部通过' if not BAD else '失败 %d 项：%s' % (len(BAD), '；'.join(BAD))}")

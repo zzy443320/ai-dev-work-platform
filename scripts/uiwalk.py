@@ -443,6 +443,61 @@ def _looks_like_login(url: str) -> bool:
                           str(url or ""), re.I))
 
 
+# 服务端错误页的典型文案（Spring Boot Whitelabel / OpenResty 502 / 前端 404 页）
+_ERROR_PAGE_RE = re.compile(
+    r"Whitelabel Error Page|Internal Server Error|Bad Gateway|502 Bad Gateway|"
+    r"An error occurred\.|页面不存在|404 - 页面不存在|Service Unavailable",
+    re.I,
+)
+
+
+def _safe_blank(page) -> Dict:
+    """SPA 在采证途中跳登录页时，evaluate 会因上下文销毁而抛错，等一下再读。"""
+    for _ in range(2):
+        try:
+            return page.evaluate(_BLANK_JS) or {}
+        except Exception:                                    # noqa: BLE001
+            try:
+                page.wait_for_timeout(800)
+            except Exception:                                # noqa: BLE001
+                break
+    return {"chars": 0, "text": ""}
+
+
+def _diagnose_online(url: str, final_url: str, title: str, body_text: str,
+                     doc_status: int, http_errors: List[str], login_note: str = "") -> str:
+    """把「线上打不开」翻译成人能照着处理的一句话，不拿错误页去做样式比对。
+
+    只依据实测证据：主文档状态码、错误页文案、登录跳转、失败的接口请求。
+    返回空串表示页面正常，可以进入比对。
+    """
+    reasons: List[str] = []
+    body = str(body_text or "")[:600]
+    head = str(title or "").strip()
+    if int(doc_status or 0) >= 400 or _ERROR_PAGE_RE.search(body) or _ERROR_PAGE_RE.search(head):
+        status = f"HTTP {doc_status}" if int(doc_status or 0) >= 400 else "错误页"
+        detail = ""
+        m = re.search(r"There was an unexpected error[^\n]*|An error occurred\.[^\n]*", body)
+        if m:
+            detail = f"（{m.group(0).strip()[:120]}）"
+            sm = re.search(r"status=(\d{3})", m.group(0))
+            if sm and int(doc_status or 0) < 400:
+                status = f"HTTP {sm.group(1)} 错误页"
+        reasons.append(f"目标页面返回 {status}「{head or '-'}」{detail}")
+    if _looks_like_login(final_url or url):
+        jump = f"，跳到登录页 {final_url}" if (final_url and final_url != url) else "，停在登录页"
+        reasons.append(f"未登录{jump}" + (f"：{login_note}" if login_note else ""))
+    if http_errors:
+        codes = sorted({s.split(" ", 1)[0] for s in http_errors if s})
+        sample = "; ".join(http_errors[:2])
+        reasons.append(f"接口异常 {', '.join(codes) or 'HTTP 错误'}（{sample}）")
+    if not reasons:
+        return ""
+    return ("线上环境打不开，本次未做样式/交互判定：" + "；".join(reasons)
+            + "。这是目标环境当前的服务状态，不是走查结论；请确认该环境后端是否正常、"
+              "网络/VPN 是否可达，或在浏览器里先登录后再重试。")
+
+
 def _try_login(page, creds: Tuple[str, str]) -> str:
     """只在「页面明确是登录表单」时代填（沿用 verifier 的纪律：不猜登录页）。"""
     email, password = creds
@@ -680,11 +735,17 @@ def _capture_and_compare(settings: Dict, url: str, viewport: Dict, evidence_dir:
                 page.set_default_timeout(15000)
                 console_errors: List[str] = []
                 page_errors: List[str] = []
+                http_errors: List[str] = []
+                doc_status = 0
                 page.on("console", lambda m: console_errors.append(str(m.text)[:300])
                         if getattr(m, "type", "") in ("error", "warning") else None)
                 page.on("pageerror", lambda e: page_errors.append(str(e)[:300]))
+                page.on("response", lambda r: http_errors.append(f"{r.status} {r.url[:120]}")
+                        if r.status >= 400 and len(http_errors) < 8 else None)
                 try:
-                    page.goto(url, wait_until="domcontentloaded", timeout=30000)
+                    login_note = ""
+                    nav = page.goto(url, wait_until="domcontentloaded", timeout=30000)
+                    doc_status = int(getattr(nav, "status", 0) or 0)
                     try:
                         page.wait_for_load_state("networkidle", timeout=8000)
                     except Exception:                         # noqa: BLE001
@@ -704,7 +765,7 @@ def _capture_and_compare(settings: Dict, url: str, viewport: Dict, evidence_dir:
                     online["login"] = login_note or "沿用持久 profile 的登录态"
 
                     # SPA 首屏挂载是异步的：等「可见文本连续两轮不再增长」才截图
-                    blank = page.evaluate(_BLANK_JS) or {}
+                    blank = _safe_blank(page)
                     stable = 0
                     settled_ms = 0
                     for _ in range(_SETTLE_MAX_POLLS):
@@ -712,7 +773,7 @@ def _capture_and_compare(settings: Dict, url: str, viewport: Dict, evidence_dir:
                             break
                         page.wait_for_timeout(_SETTLE_POLL_MS)
                         settled_ms += _SETTLE_POLL_MS
-                        cur = page.evaluate(_BLANK_JS) or {}
+                        cur = _safe_blank(page)
                         cur_chars = int(cur.get("chars") or 0)
                         if cur_chars > int(blank.get("chars") or 0):
                             blank = cur
@@ -727,7 +788,14 @@ def _capture_and_compare(settings: Dict, url: str, viewport: Dict, evidence_dir:
                         "ok": True, "screenshot": str(shot), "chars": chars,
                         "blank": chars < 20, "settled_ms": settled_ms,
                         "console_errors": (console_errors + page_errors)[:12],
+                        "http_errors": http_errors,
                     })
+                    # 环境挂了 / 跳登录墙：截证据图，但**不**把错误页当线上画面去比对
+                    online["error"] = _diagnose_online(
+                        url, online["final_url"], online["title"],
+                        str(blank.get("text") or ""), doc_status, http_errors, login_note)
+                    if online["error"]:
+                        return online, items
 
                     # ---- 样式比对：文本锚点 → 页面计算样式
                     # 设计稿里可能有一整个画布（上百条文本）：先全部在页面上找，
@@ -802,7 +870,10 @@ def _capture_and_compare(settings: Dict, url: str, viewport: Dict, evidence_dir:
                             where = f"{scope} / {kind_name}「{label[:16]}」 · 交互"
                             items.append(_compare_interaction(c, spec, where, viewport))
                 except Exception as e:                     # noqa: BLE001
-                    online["error"] = f"打开线上页面失败：{type(e).__name__}: {e}"
+                    # 跳转登录页时上下文销毁是常见竞态：优先报出真实环境原因
+                    diag = _diagnose_online(url, page.url, "", "", doc_status,
+                                            http_errors, login_note)
+                    online["error"] = diag or f"打开线上页面失败：{type(e).__name__}: {e}"
             finally:
                 try:
                     ctx.close()
@@ -890,6 +961,7 @@ def run(ctx: Dict, settings: Dict, progress=None, evidence_dir: Optional[Path] =
         "screenshot": online.get("screenshot", ""), "blank": online.get("blank", False),
         "chars": online.get("chars", 0), "settled_ms": online.get("settled_ms", 0),
         "login": online.get("login", ""), "console_errors": online.get("console_errors", []),
+        "http_errors": online.get("http_errors", []),
     }
     if online.get("error"):
         report["error"] = online["error"]

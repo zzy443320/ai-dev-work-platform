@@ -219,6 +219,9 @@ function shortDelta(it) {
       </div>
     </section>
 
+    <!-- 线上环境打不开 / 采证失败： prominently 放在任务带下面，别让人误把错误页当走查结论 -->
+    <div v-if="report && report.error" class="uw-alert" id="uiwalk-alert" role="alert">{{ report.error }}</div>
+
     <!-- 有结果：双生对位工作区 -->
     <div v-if="report" class="uw-work">
       <section class="uw-cmp" :class="'mode-' + mode" id="uiwalk-cmp" aria-label="对比工作区">

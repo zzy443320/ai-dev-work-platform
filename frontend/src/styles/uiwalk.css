@@ -396,6 +396,17 @@
 .uw-empty-err { color: var(--danger); font-size: 11.5px; }
 .uw-empty-note { font-size: 10.5px !important; color: var(--muted) !important; }
 
+/* 线上环境打不开时的醒目提示条（任务带正下方，不埋在对比卡底部） */
+.uw-alert {
+  border: 1px solid var(--danger-ln, var(--line2));
+  background: var(--danger-soft);
+  color: var(--danger);
+  border-radius: var(--r-l);
+  padding: 10px 14px;
+  font-size: 12px;
+  line-height: 1.65;
+}
+
 /* ===========================================================================
    5. 走查参数抽屉（#uiwalk-params-drawer）——同缺陷修复的抽屉形态
    =========================================================================== */

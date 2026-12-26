@@ -286,6 +286,24 @@ def main() -> int:
               r["summary"])
         check("报告 id 形如 uiwalk-时间", str(r["id"]).startswith("uiwalk-"), r["id"])
 
+    print("\n线上环境打不开的诊断（不拿错误页去做比对）")
+    url = "https://test-t-develop-oracle.cloudpivot.cn/admin/#/agent-design/eval-dataset"
+    ok = uw._diagnose_online(url, url, "admin", "评测数据集  新建评测任务", 200, [])
+    check("正常页面不报错", ok == "", ok)
+    bad = uw._diagnose_online(
+        url, "https://test-t-develop-oracle.cloudpivot.cn/user/login#/oauth",
+        "", "Whitelabel Error Page\nThere was an unexpected error (type=Internal Server Error, status=500).",
+        200, ["502 https://test-t-develop-oracle.cloudpivot.cn/api/public/theme/findAll",
+              "500 https://test-t-develop-oracle.cloudpivot.cn/user/login"],
+        "登录页找不到密码框")
+    check("认出服务端错误页 + 登录跳墙 + 接口 500/502",
+          "HTTP 500" in bad and "未登录" in bad and "502" in bad and "500" in bad,
+          bad[:200])
+    check("诊断给出可执行的提示，且声明不是走查结论",
+          "不是走查结论" in bad and "重试" in bad)
+    doc_bad = uw._diagnose_online(url, url, "Error", "Gateway", 502, [])
+    check("主文档状态码 >= 400 直接报错", "HTTP 502" in doc_bad, doc_bad)
+
     print(f"\n{'全部通过' if not BAD else '失败 %d 项：%s' % (len(BAD), '；'.join(BAD))}")
     return 0 if not BAD else 1
 
